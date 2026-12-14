@@ -45,7 +45,16 @@ ext_linegrid と ext_tabline だけを使うので、nvim 側の表示は端末�
 インストーラーと exe はコード署名をしていないので、ダウンロードして実行すると Microsoft Defender SmartScreen が「Windows によって PC が保護されました」と表示して止めることがあります。その画面の「詳細情報」を押すと出る「実行」で起動できます。
 zip の exe は、展開する前に zip を右クリック →「プロパティ」→「許可する」にチェックを入れておくと警告が出ません (PowerShell なら `Unblock-File .\wingnvim-<version>-windows-x64.zip`)。
 
-Neovim 0.10 以降が必要です。`nvim.exe` は PATH、または環境変数 `NVIMGUI_NVIM` のフルパス、または `C:\Program Files\Neovim\bin\nvim.exe` の順に探します。
+### Neovim が必要です
+
+wingnvim に Neovim 本体は入っていません。先に [Neovim](https://github.com/neovim/neovim) 0.10 以降を、次のどちらかで入れてください。
+
+- winget で入れる: `winget install Neovim.Neovim`
+- [Neovim のリリース](https://github.com/neovim/neovim/releases/latest) から Windows 用インストーラー (`nvim-win64.msi`) を入れる
+
+詳しくは [Neovim のインストール手順](https://github.com/neovim/neovim/blob/master/INSTALL.md) にあります。
+
+`nvim.exe` は PATH、または環境変数 `NVIMGUI_NVIM` のフルパス、または `C:\Program Files\Neovim\bin\nvim.exe` の順に探します。
 
 既定フォントは Myrica M 12pt で、無ければ Consolas → Courier New → MS Gothic に落ちます。設定ファイルか、`:set guifont=HackGen:h11` のように変えられます。
 
