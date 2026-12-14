@@ -47,7 +47,16 @@ Grab a build from [Releases](https://github.com/oskbt/wingnvim/releases).
 The installer and the exe are not code-signed, so when you run a downloaded copy, Microsoft Defender SmartScreen may stop it with "Windows protected your PC". Click "More info" on that screen, then "Run anyway".
 For the zip, right-click it before extracting, choose Properties, and tick "Unblock" so the exe does not get the warning (or run `Unblock-File .\wingnvim-<version>-windows-x64.zip` in PowerShell).
 
-Neovim 0.10 or later is required. `nvim.exe` is looked up in this order: the `NVIMGUI_NVIM` environment variable, `nvim` on `PATH`, then `C:\Program Files\Neovim\bin\nvim.exe`.
+### Neovim is required
+
+wingnvim does not include Neovim. Install [Neovim](https://github.com/neovim/neovim) 0.10 or later first, in either of these ways:
+
+- With winget: `winget install Neovim.Neovim`
+- Or download the Windows installer (`nvim-win64.msi`) from [Neovim's releases](https://github.com/neovim/neovim/releases/latest)
+
+Details are in [Neovim's install guide](https://github.com/neovim/neovim/blob/master/INSTALL.md).
+
+`nvim.exe` is looked up in this order: the `NVIMGUI_NVIM` environment variable, `nvim` on `PATH`, then `C:\Program Files\Neovim\bin\nvim.exe`.
 
 The default font is Myrica M 12pt (a Japanese programming font); if it is not installed the GUI falls back to Consolas, Courier New, then MS Gothic. Change it in the settings file or with `:set guifont=Cascadia\ Code:h11`.
 
