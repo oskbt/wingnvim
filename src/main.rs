@@ -1467,7 +1467,14 @@ impl App {
 
     /// 全ウィンドウ分のスクロールバー (geom::bars にホバー等の表示状態を足したもの)
     fn bars(&self) -> Vec<Bar> {
-        geom::bars(&self.wins, &self.metrics())
+        let m = self.metrics();
+        let mut geoms = geom::bars(&self.wins, &m);
+        // 複数行のメッセージが画面を押し上げているあいだは、その範囲にバーや分割の線を出さない
+        let in_window = |r: i64| self.wins.iter().any(|w| r >= w.row && r < w.row + w.height);
+        if let Some(r) = self.grid.msg_sep_row(in_window) {
+            geoms = geom::clip_bars(geoms, &self.wins, m.top + r as f32 * m.ch);
+        }
+        geoms
             .into_iter()
             .map(|g| {
                 let id = self.wins[g.win].id;
