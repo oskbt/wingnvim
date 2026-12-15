@@ -58,6 +58,8 @@ pub const ITEMS: &[Item] = &[
     item(1, "tray", "autostart", "Windows のサインイン時に待機を始める", Kind::Check, "false", "「タスクトレイに待機する」が有効のときだけ働きます"),
     item(2, "keyboard", "layout", "キーボード配列", Kind::Choice(&[("auto", "auto: Windows の配列の設定に従う"), ("us", "us: キーの位置を US 配列として読む")]), "auto",
         "Windows が日本語配列の設定のまま US キーボードを使うときは us にします"),
+    item(2, "keyboard", "windows_shortcuts", "Windows のショートカットを使う", Kind::Check, "false",
+        "Ctrl+C・Ctrl+X・Ctrl+V・Ctrl+A・Ctrl+Z・Ctrl+Y・Ctrl+S、Shift+矢印での選択など。割り当ては設定ファイルと同じフォルダの wingnvim-keys.vim にあり、書き換えられます。init.vim の割り当てが勝ちます。新しく開くウィンドウから効きます"),
     item(2, "ime", "off_in_normal", "ノーマルモードに戻ったら IME を切る", Kind::Check, "true", "挿入・コマンドラインからノーマルモードなどに戻ったとき (gvim と同じ動き)"),
     item(3, "gvimrc", "file", "GUI 用の設定ファイル", Kind::FileOpen, "",
         "gvimrc にあたるファイル。nvim の設定を読み終えたあとに読み込みます ($MYGVIMRC にも入ります)。nvim にない設定の行は飛ばします"),

@@ -26,7 +26,8 @@ gvim handled all of these. I wanted to enjoy Neovim on Windows too, so I built t
 - **Pre-launch (tray standby)**: keeps a hidden window with Neovim and your plugins already loaded, so opening a window does not wait for startup (see below)
 - **Single instance**: double-clicking a file opens it in a new tab of the window you already have (`--new-window` to force a new one)
 - **Drag and drop**: a dropped file opens in the pane you dropped it on
-- **Modeless selection**: drag over the command line, the message line, or anywhere with Shift held, and the screen text is highlighted and copied to the clipboard on release (Ctrl+C copies it again). Like gvim, for the text Neovim will not let you select otherwise
+- **Windows shortcuts** (opt-in, off by default): Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A / Ctrl+Z / Ctrl+Y / Ctrl+S, Shift+arrow selection, Ctrl+Tab to switch tabs and so on behave as in other Windows apps, modeled on Vim's mswin.vim. The mappings live in `wingnvim-keys.vim` next to `wingnvim.ini` (created when missing) and can be edited. The file is loaded before your Neovim config, so mappings in your init.vim win. Blockwise visual moves to Ctrl+Q
+- **Modeless selection**: drag over the command line, the message line, or anywhere with Shift held, and the screen text is highlighted; Ctrl+C copies it to the clipboard. Like gvim, for the text Neovim will not let you select otherwise
 - **Close confirmation**: for each modified buffer, the GUI switches to its tab and asks Yes / No / Cancel in a dialog. No more answering a command-line prompt for every buffer
 - **Title bar**: Windows 11 dark title bar, colored to match your color scheme background
 - `guifont` with a comma-separated fallback list (missing fonts are skipped), window position and size remembered
@@ -101,6 +102,7 @@ autostart = true                 ; start the tray when you sign in to Windows
 
 [keyboard]
 layout = us                      ; auto (default: follow the Windows layout) / us
+windows_shortcuts = true         ; make Ctrl+C / Ctrl+V etc. behave as in Windows apps (default: false)
 
 [ime]
 off_in_normal = true             ; turn the IME off when you go back to Normal mode (default true)

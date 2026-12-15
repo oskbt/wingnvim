@@ -31,6 +31,9 @@ pub struct Config {
     /// [keyboard] layout = us: Windows の配列設定に関係なく、キーの位置を US 配列として読む
     /// (日本語配列の設定のまま US キーボードを使うとき)。auto (既定) は Windows の配列に従う
     pub us_keyboard: bool,
+    /// [keyboard] windows_shortcuts: Ctrl+C / Ctrl+V などを Windows の意味にする割り当て (wingnvim-keys.vim) を、
+    /// nvim の設定より先に読み込む
+    pub win_keys: bool,
     /// [ime] off_in_normal: 挿入・コマンドラインなどからノーマルモードなどに戻ったら IME を切る
     /// (gvim と同じ動き。既定 true)
     pub ime_off_in_normal: bool,
@@ -57,6 +60,7 @@ impl Default for Config {
             autostart: false,
             wsl_fix: true,
             us_keyboard: false,
+            win_keys: false,
             ime_off_in_normal: true,
             log: false,
             log_file: None,
@@ -135,6 +139,7 @@ impl Config {
                     c.gvimrc = (!v.is_empty()).then(|| v.to_string());
                     true
                 }
+                ("keyboard", "windows_shortcuts") => parse_bool(v).map(|b| c.win_keys = b).is_some(),
                 ("ime", "off_in_normal") => parse_bool(v).map(|b| c.ime_off_in_normal = b).is_some(),
                 ("keyboard", "layout") => match v.to_ascii_lowercase().as_str() {
                     "auto" => {
