@@ -24,6 +24,14 @@ pub struct Rpc {
     pub stderr: Arc<Mutex<String>>,
 }
 
+impl Rpc {
+    /// nvim のプロセスのハンドル (メモリの固定などに使う)
+    pub fn process_handle(&self) -> *mut std::ffi::c_void {
+        use std::os::windows::io::AsRawHandle;
+        self.child.as_raw_handle() as *mut _
+    }
+}
+
 pub static WAKE_HWND: AtomicIsize = AtomicIsize::new(0);
 pub const WM_RPC: u32 = 0x8000 + 1; // WM_APP + 1
 

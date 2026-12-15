@@ -121,6 +121,35 @@ end
 return { names, { vim.env.VIMRUNTIME or '', vim.fn.fnamemodify(vim.v.progpath, ':h:h') } }
 "#;
 
+/// 待機ウィンドウの nvim で、ファイルを開く処理を一度空打ちする Lua。
+///
+/// nvim は、ファイルを初めて開くときに、ファイル種別の判定・構文・ftplugin や、プラグインの
+/// 遅延読み込みのスクリプトをディスクから読む。待機ウィンドウが長く使われないあいだに Windows が
+/// それらのキャッシュを捨てると、呼び出されたときにディスクから読み直すことになり、開くのが
+/// 数秒遅れる (HDD)。先に一度開いておけば nvim のメモリに載り、呼び出されたときは読まずに済む。
+///
+/// 一時フォルダの空のテキストファイルを、ウィンドウには出さずに読み込んで (bufadd + bufload)、すぐバッファごと消す。
+/// いま表示しているバッファとウィンドウには触らない: ウィンドウで開いてから消すと、起動時に autocmd が付けた
+/// 表示の設定 (ステータスラインや listchars など) が、作り直された空のバッファには付かず、初期画面の見た目が変わる。
+/// BufRead・FileType・BufEnter などの autocmd は、その一時バッファに対して動く (それが目的)。
+/// 返り値: かかった時間 (ms)、失敗したらエラーの文字列
+pub const PREWARM_LUA: &str = r#"
+local t0 = vim.uv and vim.uv.hrtime() or vim.loop.hrtime()
+local dir = vim.fn.tempname()
+local ok, err = pcall(function()
+  vim.fn.mkdir(dir, 'p')
+  local f = dir .. '/wingnvim-prewarm.txt'
+  vim.fn.writefile({ '' }, f)
+  local b = vim.fn.bufadd(f)
+  vim.cmd('silent! noswapfile call bufload(' .. b .. ')')
+  vim.cmd('silent! bwipeout! ' .. b)
+end)
+pcall(vim.fn.delete, dir, 'rf')
+if not ok then return tostring(err) end
+local t1 = vim.uv and vim.uv.hrtime() or vim.loop.hrtime()
+return math.floor((t1 - t0) / 1e6)
+"#;
+
 /// 監視するファイルの上限 (プラグインが多くても stat の負担を抑える)
 const WATCH_LIMIT: usize = 3000;
 
