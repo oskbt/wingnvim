@@ -19,6 +19,7 @@ mod settings;
 mod filecheck;
 mod keepwarm;
 mod standby;
+mod winkeys;
 mod tabs;
 mod tray;
 
@@ -669,9 +670,20 @@ fn main() {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
 
         let _ = START.set(std::time::Instant::now());
+        // Windows のショートカット: 割り当てのファイルを、nvim の設定より先に読み込ませる (init.vim の割り当てが勝つ)
+        let mut spawn_args = Vec::new();
+        if cfg.win_keys {
+            let f = winkeys::path();
+            if winkeys::ensure(&f) {
+                spawn_args = winkeys::nvim_args(&f);
+            } else {
+                log(&format!("windows_shortcuts: cannot create {}", f.display()));
+            }
+        }
+        spawn_args.extend(args.iter().cloned());
         let mut spawned = Err(std::io::Error::new(std::io::ErrorKind::NotFound, "nvim が見つかりません"));
         for cand in nvim_candidates() {
-            spawned = Rpc::spawn(&cand, &args);
+            spawned = Rpc::spawn(&cand, &spawn_args);
             if spawned.is_ok() {
                 break;
             }
@@ -3015,11 +3027,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _ = ReleaseCapture();
                     let end = a.cell_at(x, y);
                     a.sel = Some((s0, end, false));
-                    let text = a.sel_text();
-                    if text.is_empty() {
+                    // 選ぶだけ。クリップボードに入れるのは Ctrl+C を押したとき
+                    // (選んだだけで、先にコピーしてあったものを上書きしないように)
+                    if a.sel_text().is_empty() {
                         a.sel = None;
-                    } else {
-                        a.set_clipboard(&text);
                     }
                     a.redraw();
                     return;
