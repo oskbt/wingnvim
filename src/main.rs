@@ -16,6 +16,7 @@ mod wsl_tests;
 mod render;
 mod rpc;
 mod settings;
+mod filecheck;
 mod keepwarm;
 mod standby;
 mod tabs;
@@ -72,12 +73,11 @@ const WM_SHOW_HIDE: u32 = 0x8000 + 8; // WM_APP + 8
 /// ディスクを起こし終えた知らせ (wparam = 仕事の番号)
 const WM_CELLW_DONE: u32 = 0x8000 + 10; // WM_APP + 10 (8〜9 は tray.rs が使う)
 const WM_WAKE_DONE: u32 = 0x8000 + 7; // WM_APP + 7 (4〜6 は tray.rs が使う)
-/// フォーカスを失ってからこれより短ければ、ディスクはまだ回っているとみなして待たない
-const WAKE_AFTER_MS: u128 = 60_000;
+/// 裏の更新確認が、書き換えられたファイルを見つけた (wparam: 確認の通し番号, lparam: バッファ番号)
+const WM_CHECK_FOUND: u32 = 0x8000 + 11; // WM_APP + 11
 
 /// ディスクを起こしたあとにやること
 enum WakeThen {
-    Focus,
     Open(Vec<String>, i64, i64),
 }
 
@@ -226,9 +226,12 @@ struct App {
     /// 最後に見た nvim の状態: 入力待ちで止まっている (Press ENTER・確認など)
     blocking: Option<String>,
     /// 読み込んでいるバッファのファイル (フォーカスを失ったときに nvim から届く)
-    watch_files: Vec<String>,
-    /// フォーカスを失った時刻
-    focus_lost: Option<std::time::Instant>,
+    watch_files: Vec<filecheck::WatchFile>,
+    /// 裏の更新確認の通し番号 (フォーカスが動くたびに進めて、古い確認の結果を捨てる)
+    check_job: u64,
+    /// 置き場所に届かないと前回知らせたバッファ、いま調べている回で届かなかったバッファ
+    unreachable: Vec<i64>,
+    unreachable_now: Vec<i64>,
     /// ディスクを起こしている最中の仕事
     wake_jobs: std::collections::HashMap<u64, WakeThen>,
     wake_next: u64,
@@ -735,7 +738,9 @@ fn main() {
                 unresponsive_since: None,
                 blocking: None,
                 watch_files: Vec::new(),
-                focus_lost: None,
+                check_job: 0,
+                unreachable: Vec::new(),
+                unreachable_now: Vec::new(),
                 wake_jobs: std::collections::HashMap::new(),
                 wake_next: 0,
                 cellw_job: None,
@@ -819,6 +824,11 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // 描画の道具 (Direct2D) は、ここで片づける。そのままにすると、プロセスの終了処理の途中
+        // (スレッドごとの変数の後始末) で解放され、そのときには DXGI がもう片づいていて、
+        // DXGI が例外 0x87A (DXGI_ERROR_INVALID_CALL) を出して「不明なソフトウェア例外」で落ちることがある
+        let app = APP.with(|a| a.borrow_mut().take());
+        drop(app);
     }
 }
 
@@ -833,11 +843,6 @@ local ranges, narrow = ...
 local ns = vim.api.nvim_create_namespace('nvimgui_pad')
 local function pad_win(win)
   if not vim.api.nvim_win_is_valid(win) then return end
-        // 描画の道具 (Direct2D) は、ここで片づける。そのままにすると、プロセスの終了処理の途中
-        // (スレッドごとの変数の後始末) で解放され、そのときには DXGI がもう片づいていて、
-        // DXGI が例外 0x87A (DXGI_ERROR_INVALID_CALL) を出して「不明なソフトウェア例外」で落ちることがある
-        let app = APP.with(|a| a.borrow_mut().take());
-        drop(app);
   local buf = vim.api.nvim_win_get_buf(win)
   if vim.bo[buf].buftype == 'terminal' then return end
   local top = vim.fn.line('w0', win) - 1
@@ -1031,18 +1036,57 @@ local function send()
   return list
 end
 _G.nvimgui_wins = send
--- 読み込んでいるバッファのファイル名を GUI に送る。GUI はフォーカスが戻ったとき、
--- 止まっているディスクを先に起こしてから nvim に知らせる (nvim の更新確認は同期で、ディスクを待つあいだ全体が止まる)
+-- ===== 外で書き換えられたファイルの確認 (GUI が裏で調べる。filecheck.rs を参照) =====
+-- ファイルを読み込んだ・保存した直後の更新時刻とサイズを控えておく (GUI が比べる基準)
+local stamps = {}
+local function stamp(b)
+  local n = vim.api.nvim_buf_get_name(b)
+  local st = n ~= '' and (vim.uv or vim.loop).fs_stat(n) or nil
+  stamps[b] = st and { st.mtime.sec, st.mtime.nsec, st.size } or { 0, 0, -1 }
+  return stamps[b]
+end
+do
+  local g = vim.api.nvim_create_augroup('nvimgui_stamp', { clear = true })
+  vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufWritePost', 'FileChangedShellPost', 'BufFilePost' },
+    { group = g, callback = function(a) if vim.bo[a.buf].buftype == '' then pcall(stamp, a.buf) end end })
+  vim.api.nvim_create_autocmd('BufWipeout', { group = g, callback = function(a) stamps[a.buf] = nil end })
+end
+-- 読み込んでいるバッファを GUI に送る。1 件は { 名前, バッファ番号, 秒, ナノ秒, サイズ (ファイルがなければ -1), 表示中 }
 _G.nvimgui_report_files = function()
   local list = {}
   for _, b in ipairs(vim.api.nvim_list_bufs()) do
     if #list < 500 and vim.api.nvim_buf_is_loaded(b) and vim.bo[b].buftype == '' then
       local n = vim.api.nvim_buf_get_name(b)
-      if n ~= '' then table.insert(list, n) end
+      if n ~= '' then
+        -- 控えがない (この Lua より前に読み込まれた) バッファは、いまの値を基準にする
+        local s = stamps[b] or stamp(b)
+        table.insert(list, { n, b, s[1], s[2], s[3], #vim.fn.win_findbuf(b) > 0 })
+      end
     end
   end
   if ch then vim.rpcnotify(ch, 'nvimgui_files', list) end
   return list
+end
+-- GUI が「書き換えられた」と見つけたバッファだけ確認する (nvim が自分の記録と比べて、読み直すか聞く。
+-- autoread なら黙って読み直す)。確認したら基準を新しくする (読み直さないと答えたときに、何度も聞かないように)
+_G.nvimgui_checktime = function(b)
+  if not vim.api.nvim_buf_is_valid(b) then return end
+  pcall(vim.cmd, 'checktime ' .. b)
+  pcall(stamp, b)
+end
+-- GUI が「置き場所に届かない」と見つけたバッファを知らせる (ネットワークが切れた・ドライブが外れたなど)。
+-- ここではファイルに触らない (届かない場所を待って nvim が止まるので)。返り値: 出した文 (なければ nil)
+_G.nvimgui_unreachable = function(bufs)
+  local names = {}
+  for _, b in ipairs(bufs) do
+    if vim.api.nvim_buf_is_valid(b) then table.insert(names, vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':~')) end
+  end
+  if #names == 0 then return nil end
+  local msg = 'wingnvim: 保存先に接続できません: ' .. names[1]
+  if #names > 1 then msg = msg .. ' ほか ' .. (#names - 1) .. ' 件' end
+  msg = msg .. ' (ネットワークやドライブを確認してください)'
+  vim.api.nvim_echo({ { msg, 'WarningMsg' } }, true, {})
+  return msg
 end
 -- 情報の一覧 (設定・読み込んだスクリプト・マッピングなど) を新しいタブに出す。GUI 側の情報と合わせるので GUI に頼む
 pcall(vim.api.nvim_create_user_command, 'WingnvimInfo', function()
@@ -2184,20 +2228,57 @@ impl App {
     /// ドロップされたファイルを、ドロップ位置 (row, col) にあるウィンドウで開く。
     /// 複数なら最初を表示し、残りはバッファリストに追加する。
     /// 場所の指定がない (row が負: ダブルクリックなどで渡された) ときは、それぞれ新しいタブで開く。
-    /// フォーカスが戻った: しばらく離れていたなら、ディスクを起こしてから nvim に知らせる
+    /// フォーカスが戻った: nvim には FocusGained のイベントだけ起こし、外で書き換えられたファイルは裏で調べる。
+    /// nvim_ui_set_focus(true) は使わない (nvim が全バッファの更新確認を同期で行い、遅いディスクを待つあいだ
+    /// 全体が止まるため。filecheck.rs を参照)
     fn focus_gained(&mut self) {
         if !self.attached {
             return;
         }
-        // 前の「起こしてから知らせる」は取り消す
-        self.wake_jobs.retain(|_, j| !matches!(j, WakeThen::Focus));
-        let away = self.focus_lost.map(|t| t.elapsed().as_millis() >= WAKE_AFTER_MS).unwrap_or(false);
-        if away && !self.watch_files.is_empty() {
-            self.wake_next += 1;
-            self.wake_jobs.insert(self.wake_next, WakeThen::Focus);
-            wake_disks(self.hwnd, self.wake_next, self.watch_files.clone());
-        } else {
-            self.rpc.notify("nvim_ui_set_focus", vec![Value::from(true)]);
+        let mut opts = Vec::new();
+        opts.push((Value::from("modeline"), Value::from(false)));
+        self.rpc.notify("nvim_exec_autocmds", vec![Value::from("FocusGained"), Value::Map(opts)]);
+        self.check_job += 1;
+        if self.watch_files.is_empty() {
+            return;
+        }
+        self.unreachable_now.clear();
+        let (job, h) = (self.check_job, self.hwnd.0 as isize);
+        let files = filecheck::in_check_order(self.watch_files.clone());
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            // lparam: 下位 32 ビットがバッファ番号、その上が種類 (0: 変わった, 1: 届かない, 2: 調べ終わった)
+            let post = |kind: isize, buf: i64| unsafe {
+                let _ = PostMessageW(HWND(h as *mut _), WM_CHECK_FOUND, WPARAM(job as usize), LPARAM((kind << 32) | (buf as isize & 0xffff_ffff)));
+            };
+            let (n, u) = filecheck::scan(&files, |buf, f| post(if f == filecheck::Found::Changed { 0 } else { 1 }, buf));
+            post(2, 0);
+            log(&format!("filecheck: job {job}, {} files, {n} changed, {u} unreachable, took {} ms", files.len(), t.elapsed().as_millis()));
+        });
+    }
+
+    /// 裏の更新確認が、書き換えられたバッファを見つけた: そのバッファだけ nvim に確認させる
+    /// kind 0: 書き換えられた・消された → そのバッファだけ nvim に確認させる (消されていれば nvim が
+    /// 「ファイルはもうありません」と知らせる。バッファは残り、:w で新しく作られる)。
+    /// kind 1: 置き場所に届かない → nvim には確認させず (待たされるので)、調べ終わったときにまとめて知らせる。
+    /// kind 2: 調べ終わった
+    fn check_found(&mut self, job: u64, kind: i64, buf: i64) {
+        // 確認の途中でフォーカスが動いていたら捨てる (次に戻ったときに調べ直す)
+        if job != self.check_job || !self.attached {
+            return;
+        }
+        match kind {
+            0 => self.rpc.notify("nvim_exec_lua", vec![Value::from("nvimgui_checktime(...)"), Value::Array(vec![Value::from(buf)])]),
+            1 => self.unreachable_now.push(buf),
+            _ => {
+                // 前に知らせたものは繰り返さない。届くようになったものは、次に届かなくなったらまた知らせる
+                let now = std::mem::take(&mut self.unreachable_now);
+                let new: Vec<Value> = now.iter().filter(|b| !self.unreachable.contains(b)).map(|b| Value::from(*b)).collect();
+                self.unreachable = now;
+                if !new.is_empty() {
+                    self.rpc.notify("nvim_exec_lua", vec![Value::from("nvimgui_unreachable(...)"), Value::Array(vec![Value::Array(new)])]);
+                }
+            }
         }
     }
 
@@ -2205,14 +2286,9 @@ impl App {
         if !self.attached {
             return;
         }
-        // 起こしている最中に離れたら、得た知らせは送らない
-        let pending = self.wake_jobs.values().any(|j| matches!(j, WakeThen::Focus));
-        self.wake_jobs.retain(|_, j| !matches!(j, WakeThen::Focus));
-        if !pending {
-            self.focus_lost = Some(std::time::Instant::now());
-            self.rpc.notify("nvim_ui_set_focus", vec![Value::from(false)]);
-            self.rpc.notify("nvim_exec_lua", vec![Value::from("nvimgui_report_files()"), Value::Array(vec![])]);
-        }
+        self.check_job += 1;
+        self.rpc.notify("nvim_ui_set_focus", vec![Value::from(false)]);
+        self.rpc.notify("nvim_exec_lua", vec![Value::from("nvimgui_report_files()"), Value::Array(vec![])]);
     }
 
     /// ほかから渡されたファイルを開く: ディスクが止まっていても nvim を待たせないよう、先に起こす
@@ -2227,10 +2303,6 @@ impl App {
 
     fn wake_done(&mut self, id: u64) {
         match self.wake_jobs.remove(&id) {
-            Some(WakeThen::Focus) => {
-                self.focus_lost = None;
-                self.rpc.notify("nvim_ui_set_focus", vec![Value::from(true)]);
-            }
             Some(WakeThen::Open(files, row, col)) => self.open_files(&files, row, col),
             None => {}
         }
@@ -2376,7 +2448,7 @@ impl App {
                     }
                     if name == "nvimgui_files" {
                         if let Some(Value::Array(list)) = args.first() {
-                            self.watch_files = list.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                            self.watch_files = filecheck::parse(list);
                         }
                     }
                     if name == "nvimgui_wins" {
@@ -2658,6 +2730,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_WAKE_DONE => {
             with_app(|a| a.wake_done(wparam.0 as u64));
+            LRESULT(0)
+        }
+        WM_CHECK_FOUND => {
+            with_app(|a| a.check_found(wparam.0 as u64, (lparam.0 >> 32) as i64, (lparam.0 & 0xffff_ffff) as i64));
             LRESULT(0)
         }
         WM_CELLW_DONE => {
