@@ -824,6 +824,11 @@ local ranges, narrow = ...
 local ns = vim.api.nvim_create_namespace('nvimgui_pad')
 local function pad_win(win)
   if not vim.api.nvim_win_is_valid(win) then return end
+        // 描画の道具 (Direct2D) は、ここで片づける。そのままにすると、プロセスの終了処理の途中
+        // (スレッドごとの変数の後始末) で解放され、そのときには DXGI がもう片づいていて、
+        // DXGI が例外 0x87A (DXGI_ERROR_INVALID_CALL) を出して「不明なソフトウェア例外」で落ちることがある
+        let app = APP.with(|a| a.borrow_mut().take());
+        drop(app);
   local buf = vim.api.nvim_win_get_buf(win)
   if vim.bo[buf].buftype == 'terminal' then return end
   local top = vim.fn.line('w0', win) - 1
