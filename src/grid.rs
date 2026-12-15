@@ -64,6 +64,8 @@ pub struct Grid {
     pub linespace: i64,
     /// hl_group_set で知らされた Pmenu 系 (ポップアップメニュー) の属性 ID
     pub pmenu_hl: HashMap<String, u64>,
+    /// hl_group_set で知らされた MsgSeparator (メッセージが画面を押し上げたときの区切り行) の属性 ID
+    pub msgsep_hl: Option<u64>,
     pub dirty: bool,
 }
 
@@ -87,6 +89,7 @@ impl Default for Grid {
             guifontwide: String::new(),
             linespace: 0,
             pmenu_hl: HashMap::new(),
+            msgsep_hl: None,
             dirty: false,
             tabs: Vec::new(),
             curtab: Value::Nil,
@@ -260,6 +263,8 @@ impl Grid {
                         let name = a[0].as_str().unwrap_or("");
                         if name.starts_with("Pmenu") {
                             self.pmenu_hl.insert(name.to_string(), a[1].as_u64().unwrap_or(0));
+                        } else if name == "MsgSeparator" {
+                            self.msgsep_hl = a[1].as_u64();
                         }
                     }
                     "flush" => flushed = true,
@@ -317,6 +322,20 @@ impl Grid {
         c.hl != 0 && self.pmenu_hl.values().any(|&id| id == c.hl)
     }
 
+    /// 複数行のメッセージ (エラーや :echo) が画面を押し上げているとき、その区切り行。なければ None。
+    /// この行から下はメッセージで、ウィンドウの中身ではない (スクロールバーや分割の線を重ねてはいけない)。
+    /// 区切り行は端から端まで MsgSeparator の属性で、同じ文字 (fillchars の msgsep) が並ぶ。
+    /// MsgSeparator は StatusLine と同じ属性 ID になることがあるので、ステータス行を取り違えないよう
+    /// in_window (その行がウィンドウの本文の行か) で絞る
+    pub fn msg_sep_row(&self, in_window: impl Fn(i64) -> bool) -> Option<i64> {
+        let id = self.msgsep_hl?;
+        self.cells.iter().enumerate().find_map(|(r, row)| {
+            let first = row.first()?;
+            let all = first.hl == id && row.iter().all(|c| c.hl == id && c.text == first.text);
+            (all && in_window(r as i64)).then_some(r as i64)
+        })
+    }
+
     pub fn current_mode(&self) -> Option<&ModeInfo> {
         self.modes.get(self.mode_idx)
     }
@@ -359,6 +378,23 @@ mod tests {
         assert!(!leaves_input_mode("normal", "insert"));
         assert!(!leaves_input_mode("", "normal"));
         assert!(!leaves_input_mode("insert", ""));
+    }
+
+    #[test]
+    fn msg_sep_row_is_found_only_inside_a_window() {
+        let mut g = Grid::default();
+        g.resize(4, 6);
+        // 行 4: ステータス行 (MsgSeparator と同じ属性 ID、文字あり)。行 2: 区切り行 (同じ文字が端から端まで)
+        g.apply_redraw(&[
+            ev("hl_group_set", vec![Value::from("MsgSeparator"), Value::from(41)]),
+            ev("grid_line", vec![Value::from(1), Value::from(4), Value::from(0), Value::Array(vec![Value::Array(vec![Value::from("a"), Value::from(41)]), Value::Array(vec![Value::from(" "), Value::from(41), Value::from(3)])]), Value::from(false)]),
+        ]);
+        let in_win = |r: i64| r < 4;
+        assert_eq!(g.msg_sep_row(in_win), None);
+        g.apply_redraw(&[ev("grid_line", vec![Value::from(1), Value::from(2), Value::from(0), Value::Array(vec![Value::Array(vec![Value::from(" "), Value::from(41), Value::from(4)])]), Value::from(false)])]);
+        assert_eq!(g.msg_sep_row(in_win), Some(2));
+        // ウィンドウの本文でない行 (ステータス行が空のときなど) は区切りと見なさない
+        assert_eq!(g.msg_sep_row(|r| r < 2), None);
     }
 
     #[test]

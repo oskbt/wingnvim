@@ -109,6 +109,21 @@ pub fn bars(wins: &[WinInfo], m: &Metrics) -> Vec<BarGeom> {
     out
 }
 
+/// limit_y (px) より下にバーを出さない。複数行のメッセージが画面を押し上げているあいだ、
+/// その下はメッセージで、バーや分割の線を重ねると文字が切れる。短くなったバーはつまみも計算し直す
+pub fn clip_bars(bars: Vec<BarGeom>, wins: &[WinInfo], limit_y: f32) -> Vec<BarGeom> {
+    bars.into_iter()
+        .filter(|b| b.y < limit_y)
+        .map(|mut b| {
+            if b.y + b.h > limit_y {
+                b.h = limit_y - b.y;
+                (b.thumb_y, b.thumb_h) = thumb(&wins[b.win], b.h);
+            }
+            b
+        })
+        .collect()
+}
+
 /// つまみの (上端, 長さ)。最小 24px、スクロール不要ならトラック全体
 pub fn thumb(w: &WinInfo, track_h: f32) -> (f32, f32) {
     if w.total <= 0 || w.height <= 0 || w.total <= w.height {
@@ -343,6 +358,30 @@ mod tests {
 
     fn vsplit() -> (Vec<WinInfo>, Metrics) {
         (vec![win(1, 0, 0, 39, 22, 1, 100), win(2, 0, 40, 40, 22, 1, 5)], m(80, 24))
+    }
+
+    #[test]
+    fn bars_are_clipped_above_the_message_area() {
+        let m = Metrics { cw: 10.0, ch: 20.0, top: 30.0, cols: 80, rows: 24, client_h: 30.0 + 24.0 * 20.0 };
+        let wins = [
+            WinInfo { id: 1, row: 0, col: 0, width: 39, height: 10, topline: 1, total: 100, status: true },
+            WinInfo { id: 2, row: 0, col: 40, width: 40, height: 10, topline: 1, total: 100, status: true },
+            WinInfo { id: 3, row: 11, col: 0, width: 80, height: 11, topline: 1, total: 100, status: true },
+        ];
+        let all = bars(&wins, &m);
+        assert_eq!(all.len(), 3);
+        // メッセージが行 6 から下を覆う: 上の 2 つは行 6 の上端まで、下のウィンドウのバーは出さない
+        let limit = m.top + 6.0 * m.ch;
+        let c = clip_bars(all.clone(), &wins, limit);
+        assert_eq!(c.len(), 2);
+        for b in &c {
+            assert_eq!(b.y + b.h, limit);
+            assert!(b.thumb_y + b.thumb_h <= b.h + 0.01);
+        }
+        // メッセージが下のほうだけなら、届かないバーはそのまま
+        let c = clip_bars(all.clone(), &wins, m.top + 23.0 * m.ch);
+        assert_eq!(c[0], all[0]);
+        assert_eq!(c.len(), 3);
     }
 
     #[test]
