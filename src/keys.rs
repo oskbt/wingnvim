@@ -863,8 +863,11 @@ pub mod tests {
         Some(s)
     }
 
+    /// テストごとに別のフォルダ名にする。時刻だけだと、並列に走るテストが同じ刻みで重なって
+    /// 互いのフォルダを消してしまうので、プロセス内の通し番号にする
     fn rand_suffix() -> u128 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u128
     }
 
     #[test]
