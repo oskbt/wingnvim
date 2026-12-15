@@ -16,6 +16,7 @@ mod wsl_tests;
 mod render;
 mod rpc;
 mod settings;
+mod keepwarm;
 mod standby;
 mod tabs;
 mod tray;
@@ -252,6 +253,8 @@ struct App {
     /// 待機ウィンドウ: 読み込んだスクリプトの問い合わせ (request id) と、その監視。
     /// どれかが変わったら (_vimrc を編集したなど) 閉じて、トレイに新しい設定で作り直してもらう
     watch_req: Option<u64>,
+    /// 待機ウィンドウの空打ち (standby::PREWARM_LUA) の応答待ち
+    prewarm_req: Option<u64>,
     watch: Option<standby::Watch>,
 }
 
@@ -489,6 +492,11 @@ unsafe fn initial_placement(pos: Option<(i32, i32)>) -> WinState {
 /// 待機ウィンドウを、起動側から渡された中身で使い始めて表示する
 unsafe fn activate_standby(hwnd: HWND, a: standby::Activate) {
     log(&format!("activate standby {a:?}"));
+    // 呼び出された時点でメモリに残っていた量 (固定が効いていれば、準備直後とほぼ同じ)
+    with_app(|app| {
+        let mb = |h| keepwarm::working_set(h) / (1024 * 1024);
+        log(&format!("standby: in memory at activation: self {} MB, nvim {} MB", mb(keepwarm::current()), mb(app.rpc.process_handle())));
+    });
     let _ = RemovePropW(hwnd, tray::STANDBY_PROP);
     let _ = KillTimer(hwnd, WATCH_TIMER);
     with_app(|app| {
@@ -742,6 +750,7 @@ fn main() {
                 cfg_warn,
                 loading: None,
                 watch_req: None,
+                prewarm_req: None,
                 watch: None,
             })
         });
@@ -1470,6 +1479,17 @@ impl App {
         ((c as f32 * self.renderer.cell_w) as i32, (r as f32 * self.renderer.cell_h + self.tab_h()) as i32)
     }
 
+    /// 待機ウィンドウ (自分と nvim) を、使われないあいだもメモリに留める (keepwarm を参照)
+    fn keep_in_memory(&self) {
+        for (name, h) in [("self", keepwarm::current()), ("nvim", self.rpc.process_handle())] {
+            keepwarm::no_throttle(h);
+            match keepwarm::pin(h) {
+                Ok(n) => log(&format!("standby: kept in memory: {name} {} MB", n / (1024 * 1024))),
+                Err(e) => log(&format!("standby: could not keep {name} in memory (error {e})")),
+            }
+        }
+    }
+
     /// 全ウィンドウ分のスクロールバー (geom::bars にホバー等の表示状態を足したもの)
     fn bars(&self) -> Vec<Bar> {
         let m = self.metrics();
@@ -1749,6 +1769,23 @@ impl App {
         let a = v.as_array();
         let scripts = strs(a.and_then(|a| a.first()));
         let exclude = strs(a.and_then(|a| a.get(1)));
+        // Neovim のランタイムをメモリに固定する (keepwarm::pin_files を参照)。ディスクを読むので別スレッドで
+        if let Some(rt) = exclude.first().filter(|s| !s.is_empty()).cloned() {
+            std::thread::spawn(move || {
+                keepwarm::background_thread();
+                let t = std::time::Instant::now();
+                let files = keepwarm::runtime_files(std::path::Path::new(&rt));
+                let p = keepwarm::pin_files(&files, keepwarm::PIN_BUDGET);
+                log(&format!(
+                    "standby: pinned runtime: {} files, {:.1} MB in {} ms ({} failed, {} skipped) {rt}",
+                    p.files,
+                    p.bytes as f64 / (1024.0 * 1024.0),
+                    t.elapsed().as_millis(),
+                    p.failed,
+                    p.skipped
+                ));
+            });
+        }
         let w = standby::Watch::new(standby::watch_targets(&scripts, &exclude));
         log(&format!("standby watch {} files", w.len()));
         self.watch = Some(w);
@@ -2386,6 +2423,20 @@ impl App {
                             }
                         }
                         need_paint = true;
+                        if self.standby {
+                            // ファイルを開く処理を一度空打ちして、開くときに読むものを先にメモリへ載せる。
+                            // 読み込んだスクリプトの問い合わせとメモリの固定は、それが済んでから
+                            let rid = self.rpc.request("nvim_exec_lua", vec![Value::from(standby::PREWARM_LUA), Value::Array(vec![])]);
+                            self.prewarm_req = Some(rid);
+                        }
+                    }
+                    if self.prewarm_req == Some(id) {
+                        self.prewarm_req = None;
+                        match &_res {
+                            Ok(v) if v.is_i64() || v.is_u64() => log(&format!("standby: prewarm took {v} ms")),
+                            other => log(&format!("standby: prewarm failed: {other:?}")),
+                        }
+                        self.keep_in_memory();
                         if self.standby {
                             let rid = self.rpc.request("nvim_exec_lua", vec![Value::from(standby::SOURCED_SCRIPTS_LUA), Value::Array(vec![])]);
                             self.watch_req = Some(rid);

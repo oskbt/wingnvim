@@ -41,6 +41,49 @@ io.stdout:write('FAILS=' .. #fails .. '\n' .. table.concat(fails, '\n') .. '\n')
 // ===== ファイルのドロップ (nvimgui_open_at) =====
 
 #[test]
+fn prewarm_leaves_no_trace_and_loads_filetype_support() {
+    // 待機ウィンドウの空打ち: 開いた跡を残さず、ファイルを開くのに要るものが読み込まれている
+    let body = format!(
+        r##"
+      local before = #vim.fn.getscriptinfo()
+      -- 起動時に autocmd が付けた表示の設定と、プラグインの BufEnter の代わり
+      local cur = vim.api.nvim_get_current_buf()
+      vim.wo.statusline = 'MY STATUS'
+      vim.opt_local.listchars = 'eol:$'
+      vim.b.marker = 'kept'
+      local events = {{}}
+      vim.api.nvim_create_autocmd({{ 'BufEnter', 'BufWinEnter', 'WinEnter', 'BufReadPost' }}, {{ callback = function(a) table.insert(events, a.event) end }})
+      local r = (function()
+{}
+      end)()
+      ok('かかった時間 (数値) を返す: ' .. tostring(r), type(r) == 'number')
+      eq('バッファは 1 つ', #vim.api.nvim_list_bufs(), 1)
+      eq('表示中のバッファはそのまま', vim.api.nvim_get_current_buf(), cur)
+      eq('ステータスラインの設定が残る', vim.wo.statusline, 'MY STATUS')
+      eq('listchars の設定が残る', vim.opt_local.listchars:get().eol, '$')
+      eq('バッファの変数が残る', vim.b.marker, 'kept')
+      eq('イベントは読み込んだ一時バッファの分だけ (表示中のウィンドウには入り直さない)', events, {{ 'BufReadPost', 'BufEnter', 'BufWinEnter' }})
+      eq('無名のバッファに戻る', bufname(), '')
+      ok('変更なし', not vim.bo.modified)
+      eq('中身は空', vim.api.nvim_buf_get_lines(0, 0, -1, false), {{ '' }})
+      eq('代替ファイルなし', vim.fn.bufname('#'), '')
+      eq('ジャンプリストは空', #vim.fn.getjumplist()[1], 0)
+      eq('ウィンドウは 1 つ', #vim.api.nvim_list_wins(), 1)
+      eq('タブは 1 つ', #vim.api.nvim_list_tabpages(), 1)
+      ok('一時ファイルは消えている', #vim.fn.glob(vim.fn.fnamemodify(vim.fn.tempname(), ':h') .. '/*/wingnvim-prewarm.txt', false, true) == 0)
+      ok('スクリプトが読み込まれた', #vim.fn.getscriptinfo() > before)
+      -- そのあと普通にファイルを開ける (空のバッファを使い回す)
+      local a = write('a.txt', {{ 'A' }})
+      nvimgui_open_at(-1, -1, a)
+      ok('ファイルを開ける', same_path(bufname(), a))
+      eq('タブは増えない', #vim.api.nvim_list_tabpages(), 1)
+    "##,
+        crate::standby::PREWARM_LUA
+    );
+    lua_test(&body);
+}
+
+#[test]
 fn open_at_drop_opens_first_and_lists_rest() {
     lua_test(r#"
       local a = write('a.txt', { 'A' })
