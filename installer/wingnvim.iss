@@ -55,6 +55,9 @@ english.MenuEditWith=Edit with wingnvim
 english.MenuOpenHere=Open wingnvim here
 english.TaskTray=Stay in the notification area so windows open instantly (also starts when you sign in)
 english.SettingsShortcut=wingnvim settings
+english.TaskNvim=Install Neovim (required; not found on this PC. Downloads it with winget)
+english.StatusNvim=Installing Neovim with winget...
+english.NvimFailed=Neovim could not be installed automatically.%n%nwingnvim needs Neovim. Please install it yourself:%n  winget install Neovim.Neovim%nor download it from https://github.com/neovim/neovim/releases/latest
 japanese.TaskGroupOther=その他:
 japanese.TaskAddToPath=PATH に追加する (コマンドラインから wingnvim で起動できる)
 japanese.TaskOpenWith=「プログラムから開く」に登録する
@@ -63,8 +66,13 @@ japanese.MenuEditWith=wingnvim で編集
 japanese.MenuOpenHere=ここで wingnvim を開く
 japanese.TaskTray=タスクトレイに待機して起動を速くする (Windows のサインイン時にも開始)
 japanese.SettingsShortcut=wingnvim の設定
+japanese.TaskNvim=Neovim をインストールする (必須。この PC に見つかりません。winget でダウンロードします)
+japanese.StatusNvim=Neovim を winget でインストールしています...
+japanese.NvimFailed=Neovim を自動でインストールできませんでした。%n%nwingnvim には Neovim が必要です。次のどちらかで入れてください。%n  winget install Neovim.Neovim%nまたは https://github.com/neovim/neovim/releases/latest からダウンロード
 
 [Tasks]
+; Neovim が入っておらず、winget が使えるときだけ出す
+Name: "nvim"; Description: "{cm:TaskNvim}"; Check: CanOfferNvim
 Name: "tray"; Description: "{cm:TaskTray}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "addtopath"; Description: "{cm:TaskAddToPath}"; GroupDescription: "{cm:TaskGroupOther}"
@@ -115,6 +123,9 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "wingnvim"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
+; Neovim を winget で入れる (トレイの待機が nvim を使うので、それより前)。サイレントインストールではやらない
+; (winget から入れられているときに winget を入れ子で呼ぶことになるため)。入ったかどうかは後で確かめて知らせる
+Filename: "{code:WingetExe}"; Parameters: "install --id Neovim.Neovim -e --source winget --silent --accept-source-agreements --accept-package-agreements --disable-interactivity"; StatusMsg: "{cm:StatusNvim}"; Tasks: nvim; Check: not WizardSilent; Flags: runasoriginaluser runhidden waituntilterminated; AfterInstall: ReportNvim
 ; タスクトレイ待機: 設定ファイルで有効にしてすぐ始める (インストールした本人の設定に書く)
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--enable-tray"; Tasks: tray; Flags: runasoriginaluser runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
@@ -231,6 +242,30 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
     ExitTray();
+end;
+
+// nvim.exe が見つかるか: PATH と、Neovim の既定のインストール先 (wingnvim 本体が探す場所と同じ)
+function NvimInstalled(): Boolean;
+begin
+  Result := (FileSearch('nvim.exe', GetEnv('PATH')) <> '')
+    or FileExists(ExpandConstant('{commonpf}\Neovim\bin\nvim.exe'));
+end;
+
+function WingetExe(Param: String): String;
+begin
+  Result := FileSearch('winget.exe', GetEnv('PATH'));
+end;
+
+function CanOfferNvim(): Boolean;
+begin
+  Result := (not NvimInstalled()) and (WingetExe('') <> '');
+end;
+
+// winget のあと: 入っていなければ、手で入れる方法を知らせる
+procedure ReportNvim();
+begin
+  if not FileExists(ExpandConstant('{commonpf}\Neovim\bin\nvim.exe')) and not NvimInstalled() then
+    MsgBox(CustomMessage('NvimFailed'), mbInformation, MB_OK);
 end;
 
 function NeedsAddPath(Param: string): boolean;
