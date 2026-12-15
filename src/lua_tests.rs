@@ -84,6 +84,111 @@ fn prewarm_leaves_no_trace_and_loads_filetype_support() {
 }
 
 #[test]
+fn report_files_lists_loaded_files_with_stamp_and_visibility() {
+    lua_test(r#"
+      local a = write('a.txt', { 'A' })
+      local b = write('b.txt', { 'B', 'B' })
+      vim.cmd('edit ' .. vim.fn.fnameescape(a))
+      vim.cmd('edit ' .. vim.fn.fnameescape(b))
+      vim.cmd('enew')
+      local l = nvimgui_report_files()
+      eq('ファイルのあるバッファだけ', #l, 2)
+      local by = {}
+      for _, e in ipairs(l) do by[vim.fn.fnamemodify(e[1], ':t')] = e end
+      local st = vim.uv.fs_stat(a)
+      eq('基準は読み込んだときの時刻とサイズ', { by['a.txt'][3], by['a.txt'][4], by['a.txt'][5] }, { st.mtime.sec, st.mtime.nsec, st.size })
+      eq('バッファ番号', by['b.txt'][2], vim.fn.bufnr(b))
+      eq('表示していない', by['a.txt'][6], false)
+      vim.cmd('buffer ' .. vim.fn.bufnr(b))
+      l = nvimgui_report_files()
+      for _, e in ipairs(l) do by[vim.fn.fnamemodify(e[1], ':t')] = e end
+      eq('表示中', by['b.txt'][6], true)
+      -- 外で書き換えられても、基準は変わらない (GUI が違いに気づけるように)
+      vim.uv.sleep(20)
+      vim.fn.writefile({ 'A', 'changed outside' }, a)
+      l = nvimgui_report_files()
+      for _, e in ipairs(l) do by[vim.fn.fnamemodify(e[1], ':t')] = e end
+      eq('外の変更では基準を動かさない', by['a.txt'][5], st.size)
+      -- 保存したら基準が新しくなる
+      vim.cmd('write')
+      vim.fn.setline(1, 'B2 longer line')
+      vim.cmd('write')
+      l = nvimgui_report_files()
+      for _, e in ipairs(l) do by[vim.fn.fnamemodify(e[1], ':t')] = e end
+      eq('保存で基準が新しくなる', by['b.txt'][5], vim.uv.fs_stat(b).size)
+    "#);
+}
+
+#[test]
+fn checktime_checks_only_the_given_buffer() {
+    lua_test(r#"
+      local a = write('a.txt', { 'one' })
+      local b = write('b.txt', { 'one' })
+      vim.o.autoread = true
+      vim.cmd('edit ' .. vim.fn.fnameescape(a)); local ba = vim.fn.bufnr()
+      vim.cmd('edit ' .. vim.fn.fnameescape(b)); local bb = vim.fn.bufnr()
+      local line = function(buf) return vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] end
+      vim.uv.sleep(1100)
+      vim.fn.writefile({ 'two', 'x' }, a)
+      vim.fn.writefile({ 'two', 'y' }, b)
+      -- フォーカスが戻ったイベントだけでは読み直さない (全バッファの確認を nvim にさせない)
+      vim.api.nvim_exec_autocmds('FocusGained', { modeline = false })
+      eq('FocusGained だけでは a はそのまま', line(ba), 'one')
+      eq('FocusGained だけでは b はそのまま', line(bb), 'one')
+      nvimgui_checktime(ba)
+      eq('頼んだ a は読み直す', line(ba), 'two')
+      eq('頼んでいない b はそのまま', line(bb), 'one')
+      local st = vim.uv.fs_stat(a)
+      local l = nvimgui_report_files()
+      for _, e in ipairs(l) do
+        if e[2] == ba then eq('確認のあと基準が新しくなる', { e[3], e[4], e[5] }, { st.mtime.sec, st.mtime.nsec, st.size }) end
+      end
+      nvimgui_checktime(bb)
+      eq('b も頼めば読み直す', line(bb), 'two')
+      -- 消したバッファを頼まれても落ちない
+      vim.cmd('bwipeout! ' .. ba)
+      nvimgui_checktime(ba)
+      ok('消えたバッファでも落ちない', true)
+    "#);
+}
+
+#[test]
+fn deleted_file_keeps_the_buffer_and_write_creates_it_again() {
+    lua_test(r#"
+      local a = write('a.txt', { 'one', 'two' })
+      vim.cmd('edit ' .. vim.fn.fnameescape(a)); local ba = vim.fn.bufnr()
+      local reasons = {}
+      vim.api.nvim_create_autocmd('FileChangedShell', { callback = function() table.insert(reasons, vim.v.fcs_reason) end })
+      vim.fn.delete(a)
+      nvimgui_checktime(ba)
+      eq('nvim が「消された」と気づく', reasons, { 'deleted' })
+      eq('バッファの中身は残る', vim.api.nvim_buf_get_lines(ba, 0, -1, false), { 'one', 'two' })
+      local e = nvimgui_report_files()[1]
+      eq('基準は「ファイルなし」になる (何度も知らせない)', e[5], -1)
+      vim.cmd('silent write')
+      eq(':w で新しく作られる', vim.fn.readfile(a), { 'one', 'two' })
+      eq('保存で基準が戻る', nvimgui_report_files()[1][5], vim.uv.fs_stat(a).size)
+    "#);
+}
+
+#[test]
+fn unreachable_message_names_the_file_and_counts_the_rest() {
+    lua_test(r#"
+      local a = write('a.txt', { 'A' })
+      local b = write('b.txt', { 'B' })
+      vim.cmd('edit ' .. vim.fn.fnameescape(a)); local ba = vim.fn.bufnr()
+      vim.cmd('edit ' .. vim.fn.fnameescape(b)); local bb = vim.fn.bufnr()
+      local m = nvimgui_unreachable({ ba })
+      ok('ファイル名が入る: ' .. tostring(m), m:find('a.txt', 1, true) ~= nil and m:find('保存先に接続できません', 1, true) ~= nil)
+      ok('1 件なら「ほか」は付かない', m:find('ほか', 1, true) == nil)
+      m = nvimgui_unreachable({ ba, bb, 9999 })
+      ok('複数は 1 つの文にまとめる: ' .. tostring(m), m:find('ほか 1 件', 1, true) ~= nil)
+      eq('消えたバッファだけなら何も出さない', nvimgui_unreachable({ 9999 }), nil)
+      ok('バッファはそのまま', vim.api.nvim_buf_get_lines(ba, 0, 1, false)[1] == 'A')
+    "#);
+}
+
+#[test]
 fn open_at_drop_opens_first_and_lists_rest() {
     lua_test(r#"
       local a = write('a.txt', { 'A' })
