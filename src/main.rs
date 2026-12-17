@@ -257,6 +257,8 @@ struct App {
     /// 待機ウィンドウ: 読み込んだスクリプトの問い合わせ (request id) と、その監視。
     /// どれかが変わったら (_vimrc を編集したなど) 閉じて、トレイに新しい設定で作り直してもらう
     watch_req: Option<u64>,
+    /// 待機ウィンドウとして呼び出されたときに頼んだ「ファイルを開く」の応答待ち (来たらトレイに次を作らせる)
+    taken_req: Option<u64>,
     /// 待機ウィンドウの空打ち (standby::PREWARM_LUA) の応答待ち
     prewarm_req: Option<u64>,
     watch: Option<standby::Watch>,
@@ -512,7 +514,7 @@ unsafe fn activate_standby(hwnd: HWND, a: standby::Activate) {
             let _ = std::env::set_current_dir(&a.cwd);
             app.rpc.notify("nvim_set_current_dir", vec![Value::from(a.cwd.as_str())]);
         }
-        app.open_files(&a.files, -1, -1);
+        app.taken_req = app.open_files(&a.files, -1, -1);
         if let Some(f) = &a.text_file {
             app.receive_text_file(f);
         }
@@ -526,9 +528,12 @@ unsafe fn activate_standby(hwnd: HWND, a: standby::Activate) {
     }
     let _ = ShowWindow(hwnd, if st.maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
     let _ = SetForegroundWindow(hwnd);
-    // トレイに次の待機ウィンドウを用意してもらう
+    // トレイに次の待機ウィンドウを用意してもらう。ファイルを開いている途中なら、開き終えてから
+    // (taken_req の応答で知らせる): 次の待機ウィンドウの nvim と同時に動くと、プラグインの同じ処理が重なる
+    let opening = with_app(|app| app.taken_req.is_some()).unwrap_or(false);
     if let Some(t) = tray::tray_window() {
-        let _ = PostMessageW(t, tray::WM_STANDBY_TAKEN, WPARAM(0), LPARAM(0));
+        let msg = if opening { tray::WM_STANDBY_OPENING } else { tray::WM_STANDBY_TAKEN };
+        let _ = PostMessageW(t, msg, WPARAM(0), LPARAM(0));
     }
 }
 
@@ -767,6 +772,7 @@ fn main() {
                 cfg_warn,
                 loading: None,
                 watch_req: None,
+                taken_req: None,
                 prewarm_req: None,
                 watch: None,
             })
@@ -1488,7 +1494,13 @@ impl App {
         if button == WM_MBUTTONDOWN || button == WM_LBUTTONDOWN {
             self.dismiss_prompt(false);
         }
-        if button == WM_MBUTTONDOWN || (button == WM_LBUTTONDOWN && on_close) {
+        let closing = button == WM_MBUTTONDOWN || (button == WM_LBUTTONDOWN && on_close);
+        if closing && self.grid.tabs.len() == 1 {
+            // 最後のタブは :tabclose では閉じられない (E784)。ウィンドウの X と同じ手順で閉じる
+            unsafe {
+                let _ = PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        } else if closing {
             self.rpc.request(
                 "nvim_exec_lua",
                 vec![
@@ -2315,21 +2327,24 @@ impl App {
 
     fn wake_done(&mut self, id: u64) {
         match self.wake_jobs.remove(&id) {
-            Some(WakeThen::Open(files, row, col)) => self.open_files(&files, row, col),
+            Some(WakeThen::Open(files, row, col)) => {
+                self.open_files(&files, row, col);
+            }
             None => {}
         }
     }
 
-    fn open_files(&self, files: &[String], row: i64, col: i64) {
+    /// 返り値: nvim への依頼の番号 (開き終えると、この番号の応答が来る)。ファイルがなければ None
+    fn open_files(&self, files: &[String], row: i64, col: i64) -> Option<u64> {
         if files.is_empty() {
-            return;
+            return None;
         }
         let mut args = vec![Value::from(row), Value::from(col)];
         args.extend(files.iter().map(|f| Value::from(f.as_str())));
-        self.rpc.request(
+        Some(self.rpc.request(
             "nvim_exec_lua",
             vec![Value::from("nvimgui_open_at(...)"), Value::Array(args)],
-        );
+        ))
     }
 
     fn redraw(&self) {
@@ -2512,6 +2527,16 @@ impl App {
                             // 読み込んだスクリプトの問い合わせとメモリの固定は、それが済んでから
                             let rid = self.rpc.request("nvim_exec_lua", vec![Value::from(standby::PREWARM_LUA), Value::Array(vec![])]);
                             self.prewarm_req = Some(rid);
+                        }
+                    }
+                    if self.taken_req == Some(id) {
+                        // 待機ウィンドウとして呼び出され、渡されたファイルを開き終えた: 次の待機ウィンドウを用意してもらう
+                        self.taken_req = None;
+                        log("standby: files opened, asking for the next standby");
+                        if let Some(t) = tray::tray_window() {
+                            unsafe {
+                                let _ = PostMessageW(t, tray::WM_STANDBY_TAKEN, WPARAM(0), LPARAM(0));
+                            }
                         }
                     }
                     if self.prewarm_req == Some(id) {

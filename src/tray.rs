@@ -47,6 +47,11 @@ pub const WM_STANDBY_TAKEN: u32 = 0x8000 + 4; // WM_APP + 4
 pub const WM_STANDBY_STALE: u32 = 0x8000 + 6; // WM_APP + 6
 /// トレイから表示中の窓へ: 設定 (wingnvim.ini と nvim の設定) を読み直してほしい
 pub const WM_RELOAD_CONFIG: u32 = 0x8000 + 9; // WM_APP + 9 (7・8 は main.rs が使う)
+/// 待機ウィンドウから: 表示されたが、渡されたファイルをまだ開いている途中。開き終えたら WM_STANDBY_TAKEN が来るので、
+/// それまで次を作らない (同じ設定の nvim を同時に動かすと、プラグインの同じ処理が重なって両方が待たされる)
+pub const WM_STANDBY_OPENING: u32 = 0x8000 + 12; // WM_APP + 12 (10・11 は main.rs が使う)
+/// WM_STANDBY_OPENING のあと、開き終わりの知らせがなくても次を作り始めるまでの上限
+const OPENING_HOLD_MS: u64 = 15000;
 const WM_TRAYICON: u32 = 0x8000 + 5;
 const TIMER_CHECK: usize = 1;
 /// 待機ウィンドウが使われたあと、次を用意し始めるまでの間 (表示したばかりの窓と CPU・ディスクを取り合わない)
@@ -456,6 +461,16 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 CMD_EXIT => quit(hwnd),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_STANDBY_OPENING => {
+            TRAY.with(|t| {
+                if let Some(t) = t.borrow_mut().as_mut() {
+                    t.failures = 0;
+                    t.spawned = None;
+                    t.hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(OPENING_HOLD_MS));
+                }
+            });
             LRESULT(0)
         }
         WM_STANDBY_TAKEN | WM_STANDBY_STALE => {
