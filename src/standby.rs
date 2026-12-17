@@ -131,19 +131,25 @@ return { names, { vim.env.VIMRUNTIME or '', vim.fn.fnamemodify(vim.v.progpath, '
 /// 一時フォルダの空のテキストファイルを、ウィンドウには出さずに読み込んで (bufadd + bufload)、すぐバッファごと消す。
 /// いま表示しているバッファとウィンドウには触らない: ウィンドウで開いてから消すと、起動時に autocmd が付けた
 /// 表示の設定 (ステータスラインや listchars など) が、作り直された空のバッファには付かず、初期画面の見た目が変わる。
-/// BufRead・FileType・BufEnter などの autocmd は、その一時バッファに対して動く (それが目的)。
+/// BufRead・FileType などの autocmd は、その一時バッファに対して動く (それが目的)。
+/// BufEnter・BufWinEnter は止めておく (eventignore): 最近使ったファイルの履歴など、開いたファイルを記録する
+/// プラグインがここで動く。一時ファイルを履歴に載せてしまううえ、履歴の全ファイルの存在確認のような重い処理を、
+/// 表示したばかりのウィンドウの nvim と同時に走らせて、両方が同じ遅い場所を待つことになる。
 /// 返り値: かかった時間 (ms)、失敗したらエラーの文字列
 pub const PREWARM_LUA: &str = r#"
 local t0 = vim.uv and vim.uv.hrtime() or vim.loop.hrtime()
 local dir = vim.fn.tempname()
+local ei = vim.o.eventignore
 local ok, err = pcall(function()
   vim.fn.mkdir(dir, 'p')
   local f = dir .. '/wingnvim-prewarm.txt'
   vim.fn.writefile({ '' }, f)
   local b = vim.fn.bufadd(f)
+  vim.opt.eventignore:append({ 'BufEnter', 'BufWinEnter' })
   vim.cmd('silent! noswapfile call bufload(' .. b .. ')')
   vim.cmd('silent! bwipeout! ' .. b)
 end)
+vim.o.eventignore = ei
 pcall(vim.fn.delete, dir, 'rf')
 if not ok then return tostring(err) end
 local t1 = vim.uv and vim.uv.hrtime() or vim.loop.hrtime()
