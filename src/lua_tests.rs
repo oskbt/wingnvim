@@ -669,6 +669,36 @@ fn scroll_to_bottom_with_wrapped_lines() {
 }
 
 #[test]
+fn scroll_to_within_the_area_past_the_end() {
+    // 最終行の下に何もない行が見えている状態から、つまみを少し戻す: 言われた topline になる
+    // (最終行が一番下の位置まで飛ばない)。scrolloff があっても同じ
+    lua_test(r#"
+      local lines = {}
+      for i = 1, 62 do lines[i] = 'line ' .. i end
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+      vim.wo.wrap = false
+      local w = vim.api.nvim_get_current_win()
+      local h = vim.api.nvim_win_get_height(w)
+      for _, so in ipairs({ 0, 3, 999 }) do
+        vim.o.scrolloff = so
+        vim.cmd('normal! gg100\5')
+        eq('Ctrl-E で最終行が最上行 so=' .. so, vim.fn.line('w0'), 62)
+        -- (scrolloff=999 はカーソルを中央に保つので、末尾から離れた topline は 1 行ずれることがある。ここでは見ない)
+        for _, t in ipairs(so == 999 and { 61, 58 } or { 61, 58, 62 - h + 2 }) do
+          nvimgui_scroll_to(w, t)
+          eq('topline so=' .. so .. ' t=' .. t, vim.fn.line('w0'), t)
+          local cur = vim.fn.line('.')
+          ok('カーソルは画面内 so=' .. so .. ' t=' .. t .. ': ' .. cur, cur >= t and cur <= 62)
+        end
+        -- 越えていないところからは、今までどおり最終行が一番下で止まる
+        vim.cmd('normal! gg')
+        nvimgui_scroll_to(w, 62)
+        eq('末尾で止まる so=' .. so, vim.fn.line('w0'), 62 - h + 1)
+      end
+    "#);
+}
+
+#[test]
 fn scroll_to_invalid_window_is_ignored() {
     lua_test(r#"
       nvimgui_scroll_to(99999, 10)
