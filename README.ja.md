@@ -1,6 +1,6 @@
 # wingnvim
 
-紹介ページ: <https://oskbt.github.io/wingnvim/>
+紹介ページ: <https://oskbt.github.io/wingnvim/ja/>
 
 Windows 用の Neovim GUI フロントエンド。Rust + Win32 + Direct2D で書いた、一枚岩の小さな exe です。
 
