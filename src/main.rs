@@ -384,15 +384,31 @@ unsafe fn send_to_existing(class: PCWSTR, files: &[String]) -> bool {
         }
         // 隠れている待機ウィンドウ・別の範囲 (NVIMGUI_INSTANCE) の窓には渡さない
         if IsWindowVisible(hwnd).as_bool() && tray::same_instance(hwnd) && send_copydata(hwnd, COPYDATA_OPEN_FILES, files) {
-            let _ = SetForegroundWindow(hwnd);
+            // 受け取った側でも前面に出る。こちらは権利が残っているときの念のため
+            bring_to_front(hwnd);
             return true;
         }
         after = hwnd;
     }
 }
 
+/// 最小化していれば元に戻して、前面に出す
+unsafe fn bring_to_front(hwnd: HWND) {
+    if IsIconic(hwnd).as_bool() {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+    }
+    let _ = SetForegroundWindow(hwnd);
+}
+
 /// ファイル一覧を WM_COPYDATA で送る。受け付けたら true。
 unsafe fn send_copydata(hwnd: HWND, kind: usize, files: &[String]) -> bool {
+    // 受け取る側が自分で前面に出られるように、こちらが持つ前面に出る権利を先に渡す
+    // (送り終えてからこちらで出そうとすると、待つ間に権利が切れて裏に回ることがある)
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid != 0 {
+        let _ = AllowSetForegroundWindow(pid);
+    }
     let joined = files.join("\n");
     let wide: Vec<u16> = joined.encode_utf16().collect();
     let cds = COPYDATASTRUCT { dwData: kind, cbData: (wide.len() * 2) as u32, lpData: wide.as_ptr() as *mut _ };
@@ -626,10 +642,7 @@ fn main() {
             if let Some(req) = standby::request(&args, pos, text_file.clone(), &cwd).filter(|_| cfg.tray && !info) {
                 no_standby = true;
                 if let Some(h) = tray::find_standby() {
-                    let mut pid = 0u32;
-                    GetWindowThreadProcessId(h, Some(&mut pid));
-                    // 待機ウィンドウ側の SetForegroundWindow を許す (今は起動した自分が前面に出る権利を持つ)
-                    let _ = AllowSetForegroundWindow(pid);
+                    // 待機ウィンドウ側の SetForegroundWindow は send_copydata が許す (今は起動した自分が前面に出る権利を持つ)
                     if send_copydata(h, COPYDATA_ACTIVATE, &[standby::encode(&req)]) {
                         return;
                     }
@@ -3334,7 +3347,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 log("copydata text");
                 let (name, undo, text) = parse_text_payload(&payload);
                 with_app(|a| a.receive_text(text, true, name, undo));
-                let _ = SetForegroundWindow(hwnd);
+                bring_to_front(hwnd);
                 return LRESULT(1);
             }
             let files: Vec<String> = payload.split('\n').filter(|f| !f.is_empty()).map(|f| f.to_string()).collect();
@@ -3343,10 +3356,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 with_app(|a| {
                     a.rpc.notify("nvim_exec_lua", vec![Value::from("nvimgui_receive_tab(...)"), Value::Array(files.iter().map(|f| Value::from(f.as_str())).collect())]);
                 });
-                let _ = SetForegroundWindow(hwnd);
             } else {
                 with_app(|a| a.open_files_awake(&files, -1, -1));
             }
+            bring_to_front(hwnd);
             LRESULT(1)
         }
         WM_HIT_TABBAR => {
