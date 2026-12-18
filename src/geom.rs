@@ -59,7 +59,7 @@ pub struct BarGeom {
     pub thumb_h: f32,
     /// 区切り列 (縦分割の境目) に重ねたバーか
     pub sep: bool,
-    /// スクロールできる (行数が窓の高さを超える) か
+    /// スクロールできる (行数が窓の高さを超える、または末尾を越えて表示している) か
     pub scrollable: bool,
     /// wins の何番目のウィンドウか
     pub win: usize,
@@ -102,7 +102,7 @@ pub fn bars(wins: &[WinInfo], m: &Metrics) -> Vec<BarGeom> {
             thumb_y,
             thumb_h,
             sep: bw < SCROLLBAR_W,
-            scrollable: w.total > w.height && w.height > 0,
+            scrollable: scrollable(w),
             win: i,
         });
     }
@@ -124,20 +124,38 @@ pub fn clip_bars(bars: Vec<BarGeom>, wins: &[WinInfo], limit_y: f32) -> Vec<BarG
         .collect()
 }
 
+/// バーが扱う topline の最大値。ふだんは「最終行が画面の一番下に来る位置」。
+/// nvim は Ctrl-E やホイールでそれより先 (最終行の下に何もない行が見える) へ進めるので、
+/// 越えているあいだは、いまの topline を最大値とする
+pub fn max_topline(w: &WinInfo) -> i64 {
+    (w.total - w.height + 1).max(w.topline).max(1)
+}
+
+/// バーが扱う行数。末尾を越えて表示しているあいだは、見えている何もない行も数える
+/// (つまみが短くなって下端に寄り、上に空きができるので、表示が下へ進んだとわかる)
+pub fn virtual_total(w: &WinInfo) -> i64 {
+    w.total.max(w.topline + w.height - 1)
+}
+
+/// スクロールできる (バーが扱う行数が窓の高さを超える) か
+pub fn scrollable(w: &WinInfo) -> bool {
+    w.total > 0 && w.height > 0 && virtual_total(w) > w.height
+}
+
 /// つまみの (上端, 長さ)。最小 24px、スクロール不要ならトラック全体
 pub fn thumb(w: &WinInfo, track_h: f32) -> (f32, f32) {
-    if w.total <= 0 || w.height <= 0 || w.total <= w.height {
+    if !scrollable(w) {
         return (0.0, track_h);
     }
-    let len = (track_h * w.height as f32 / w.total as f32).max(24.0).min(track_h);
-    let max_top = (w.total - w.height + 1).max(1);
+    let len = (track_h * w.height as f32 / virtual_total(w) as f32).max(24.0).min(track_h);
+    let max_top = max_topline(w);
     let frac = if max_top > 1 { (w.topline - 1) as f32 / (max_top - 1) as f32 } else { 0.0 };
     (frac.clamp(0.0, 1.0) * (track_h - len), len)
 }
 
 /// つまみ上端 (bar 相対 px) から topline を求める
 pub fn topline_from_thumb(w: &WinInfo, bar: &BarGeom, ty: f32) -> i64 {
-    let max_top = (w.total - w.height + 1).max(1);
+    let max_top = max_topline(w);
     let span = (bar.h - bar.thumb_h).max(1.0);
     let frac = (ty / span).clamp(0.0, 1.0);
     (1.0 + frac * (max_top - 1) as f32).round() as i64
@@ -273,9 +291,49 @@ mod tests {
         assert_eq!(bottom, (320.0, 80.0));
         let mid = thumb(&win(1, 0, 0, 80, 20, 41, 100), track);
         assert_eq!(mid, (160.0, 80.0));
-        // 範囲外の topline (折り返しなどで) でもトラックからはみ出さない
-        let over = thumb(&win(1, 0, 0, 80, 20, 500, 100), track);
-        assert_eq!(over.0 + over.1, track);
+    }
+
+    #[test]
+    fn thumb_shrinks_at_bottom_when_past_the_end() {
+        // 100 行・窓 20 行。topline 81 が「最終行が一番下」。それより先は何もない行が見えている
+        let track = 400.0;
+        let end = thumb(&win(1, 0, 0, 80, 20, 81, 100), track);
+        let mut prev = end;
+        for t in [82, 90, 100] {
+            let (y, len) = thumb(&win(1, 0, 0, 80, 20, t, 100), track);
+            assert_eq!(y + len, track, "下端に着いたまま (topline {t})");
+            assert!(len < prev.1 && y > prev.0, "進むほど短くなり、上の空きが増える (topline {t})");
+            prev = (y, len);
+        }
+        // 最終行が最上行: 100 行 + 何もない 19 行のうち 20 行
+        assert_eq!(prev.1, track * 20.0 / 119.0);
+        // 越えていなければ今までどおり
+        assert_eq!(end, (320.0, 80.0));
+    }
+
+    #[test]
+    fn short_file_gets_a_thumb_only_when_past_the_end() {
+        // 19 行・窓 30 行: 全部見えていればトラック全体。9 行目から表示なら 38 行中の 30 行分が下に寄る
+        let track = 380.0;
+        let w = win(1, 0, 0, 80, 30, 1, 19);
+        assert_eq!(thumb(&w, track), (0.0, track));
+        assert!(!bars(&[w], &m(80, 31))[0].scrollable);
+        let w = WinInfo { topline: 9, ..w };
+        assert_eq!(thumb(&w, track), (80.0, 300.0));
+        assert!(bars(&[w], &m(80, 31))[0].scrollable);
+    }
+
+    #[test]
+    fn dragging_past_the_end_only_goes_back() {
+        // 末尾を越えているとき、つまみを下へ引いても今より先へは進まず、上へ引けば戻る
+        let mm = m(80, 21);
+        let w = win(1, 0, 0, 80, 20, 90, 100);
+        let b = bars(&[w], &mm)[0];
+        assert_eq!(topline_from_thumb(&w, &b, 1e6), 90);
+        assert_eq!(topline_from_thumb(&w, &b, b.thumb_y), 90);
+        assert_eq!(topline_from_thumb(&w, &b, 0.0), 1);
+        let back = topline_from_thumb(&w, &b, b.thumb_y - 20.0);
+        assert!(back < 90 && back > 1, "{back}");
     }
 
     #[test]

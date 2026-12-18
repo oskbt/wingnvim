@@ -1375,7 +1375,12 @@ function _G.nvimgui_scroll_to(win, t)
     if so < 0 then so = vim.o.scrolloff end
     so = math.min(so, math.floor((h - 1) / 2))
     local cur = vim.fn.line('.')
-    if t >= total - h + 1 then
+    t = math.max(1, math.min(t, total))
+    local top0 = vim.fn.line('w0')
+    -- いま末尾を越えて表示していて (最終行の下に何もない行が見えている)、その範囲の中で動かすのか。
+    -- バーはこの間、いまの位置を下端として扱う (geom::thumb) ので、言われた topline をそのまま使う
+    local over = top0 > total - h + 1 and t > total - h + 1 and t <= top0
+    if t >= total - h + 1 and not over then
       -- つまみが最下端: 行数ベースの topline では折り返しで最終行が隠れるので、
       -- 最終行を画面の一番下に置く (カーソルは見える範囲に残す)
       vim.fn.winrestview({ lnum = total })
@@ -1386,7 +1391,18 @@ function _G.nvimgui_scroll_to(win, t)
       vim.fn.winrestview({ topline = top, lnum = lnum })
       return
     end
-    t = math.max(1, t)
+    if t + so > total then
+      -- 末尾の近く: winrestview は scrolloff の分だけ topline を手前に戻すので、Ctrl-E で送る
+      -- (Ctrl-E は scrolloff があっても最終行が最上行に来るまで進む。カーソルは最終行に寄る)
+      vim.fn.winrestview({ topline = math.max(1, total - so), lnum = total })
+      local d = t - vim.fn.line('w0')
+      if d > 0 then
+        vim.cmd('normal! ' .. d .. '\5')
+      elseif d < 0 then
+        vim.cmd('normal! ' .. -d .. '\25')
+      end
+      return
+    end
     -- まず topline だけ動かし、折り返しを含めて実際に見えている最終行 (w$) を取る。
     -- 行数ベースで hi を決めると wrap で画面に入らない行にカーソルを置き、nvim が topline を戻してしまう。
     -- カーソルが画面外のまま topline だけ動かすと、0.13 では w$ を読んだときに topline が戻されるので、
@@ -1622,8 +1638,7 @@ impl App {
 
     fn request_topline(&mut self, win_id: i64, t: i64) {
         let Some(w) = self.wins.iter().find(|w| w.id == win_id).copied() else { return };
-        let max_top = (w.total - w.height + 1).max(1);
-        let t = t.clamp(1, max_top);
+        let t = t.clamp(1, geom::max_topline(&w));
         if self.drag_pending.is_some() {
             self.drag_want = Some(t);
             return;
