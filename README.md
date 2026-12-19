@@ -1,5 +1,7 @@
 # wingnvim
 
+[![Downloads](https://img.shields.io/github/downloads/oskbt/wingnvim/total)](https://github.com/oskbt/wingnvim/releases)
+
 Website: <https://oskbt.github.io/wingnvim/>
 
 A Neovim GUI for Windows. One small native exe, written in Rust on Win32 + Direct2D.
