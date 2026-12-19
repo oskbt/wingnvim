@@ -219,20 +219,10 @@ pub fn open_config() {
 
 /// 自動開始の登録を設定 (want) に合わせる。旧方式 (Run キー) の登録が残っていれば消す
 pub fn sync_autostart(want: bool) {
-    // 1.0.7 までの名前 (neovim-wingui) で登録したタスク・Run の値は旧 exe を指すので消し、新しい名前で登録し直す
-    let legacy = std::env::var_os("NVIMGUI_RUN_VALUE").is_none() && remove_legacy_autostart();
-    let (task, run) = (task_exists() && !legacy, run_key_exists());
+    let (task, run) = (task_exists(), run_key_exists());
     if want != task || run {
         set_autostart(want);
     }
-}
-
-/// 旧名の自動開始の登録を消す。あったら true
-fn remove_legacy_autostart() -> bool {
-    const OLD: &str = "neovim-wingui";
-    let task = std::process::Command::new("schtasks").args(["/delete", "/tn", OLD, "/f"]).creation_flags_no_window().output();
-    let run = std::process::Command::new("reg").args(["delete", RUN_KEY, "/v", OLD, "/f"]).creation_flags_no_window().output();
-    [task, run].into_iter().any(|o| o.map(|o| o.status.success()).unwrap_or(false))
 }
 
 fn task_exists() -> bool {

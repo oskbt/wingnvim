@@ -189,8 +189,6 @@ impl Config {
 }
 
 pub const FILE_NAME: &str = "wingnvim.ini";
-/// 1.0.7 までの名前 (neovim-wingui)。同じ場所にあれば新しい名前に変えて使う
-const OLD_FILE_NAME: &str = "neovim-wingui.ini";
 
 /// 設定ファイルの置き場所: 環境変数 NVIMGUI_CONFIG → exe と同じフォルダ (zip 版。あれば) →
 /// %USERPROFILE% (インストーラー版。Program Files はユーザーが書き換えられないため)
@@ -204,26 +202,9 @@ pub fn path() -> std::path::PathBuf {
 
 /// path の決め方 (テスト用に分けてある)
 pub fn choose_path(beside_exe: Option<&std::path::Path>, home: Option<&std::path::Path>) -> std::path::PathBuf {
-    if let Some(b) = beside_exe {
-        migrate_old_name(b);
-    }
     match beside_exe {
         Some(b) if b.is_file() => b.to_path_buf(),
-        _ => {
-            let p = home.unwrap_or(std::path::Path::new(".")).join(FILE_NAME);
-            migrate_old_name(&p);
-            p
-        }
-    }
-}
-
-/// p (新しい名前) がなく、同じフォルダに旧名の設定ファイルがあれば、新しい名前に変える
-pub fn migrate_old_name(p: &std::path::Path) {
-    if p.exists() {
-        return;
-    }
-    if let Some(old) = p.parent().map(|d| d.join(OLD_FILE_NAME)).filter(|o| o.is_file()) {
-        let _ = std::fs::rename(old, p);
+        _ => home.unwrap_or(std::path::Path::new(".")).join(FILE_NAME),
     }
 }
 
@@ -412,23 +393,6 @@ mod tests {
         // あれば exe の隣 (zip 版)
         std::fs::write(&beside, "").unwrap();
         assert_eq!(choose_path(Some(&beside), Some(&home)), beside);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn old_name_is_renamed() {
-        let dir = std::env::temp_dir().join(format!("wingnvim-migrate-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let (old, new) = (dir.join(OLD_FILE_NAME), dir.join(FILE_NAME));
-        std::fs::write(&old, "[font]\nsize=14\n").unwrap();
-        assert_eq!(choose_path(None, Some(&dir)), new);
-        assert!(!old.exists());
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), "[font]\nsize=14\n");
-        // 新しい名前があれば旧名のファイルには触れない
-        std::fs::write(&old, "old").unwrap();
-        migrate_old_name(&new);
-        assert!(old.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

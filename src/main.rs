@@ -147,13 +147,7 @@ fn state_path() -> std::path::PathBuf {
     if let Some(p) = std::env::var_os("NVIMGUI_STATE_FILE") {
         return p.into();
     }
-    let home = dirs::home_dir().unwrap_or_default();
-    let p = home.join(".wingnvim.json");
-    // 1.0.7 までの名前 (neovim-wingui) の窓の位置を引き継ぐ
-    if !p.exists() {
-        let _ = std::fs::rename(home.join(".neovim-wingui.json"), &p);
-    }
-    p
+    dirs::home_dir().unwrap_or_default().join(".wingnvim.json")
 }
 
 use geom::WinInfo;
