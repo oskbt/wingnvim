@@ -724,7 +724,24 @@ impl Renderer {
                             let mut m = DWRITE_TEXT_METRICS::default();
                             let _ = layout.GetMetrics(&mut m);
                             let expected = (c - start) as f32 * cw;
-                            if (m.widthIncludingTrailingWhitespace - expected).abs() > 0.5 {
+                            let mut off_grid = (m.widthIncludingTrailingWhitespace - expected).abs() > 0.5;
+                            // 字幅が桁の幅より少し狭いだけのフォント (桁の幅は字幅を切り上げた整数) は、
+                            // 字間を均等に広げて 1 本のまま描く。1 文字ずつ置くと合字 (=> など) にならない
+                            if off_grid && text.is_ascii() && wide.len() == c - start {
+                                let gap = (expected - m.widthIncludingTrailingWhitespace) / wide.len() as f32;
+                                if gap > 0.0 && gap < 1.0 {
+                                    if let Ok(l1) = layout.cast::<IDWriteTextLayout1>() {
+                                        let all = DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 };
+                                        let _ = l1.SetCharacterSpacing(0.0, gap, 0.0, all);
+                                        let _ = layout.GetMetrics(&mut m);
+                                        off_grid = (m.widthIncludingTrailingWhitespace - expected).abs() > 0.5;
+                                        if off_grid {
+                                            let _ = l1.SetCharacterSpacing(0.0, 0.0, 0.0, all);
+                                        }
+                                    }
+                                }
+                            }
+                            if off_grid {
                                 let mut i = start;
                                 while i < c {
                                     let cell = &row[i];
