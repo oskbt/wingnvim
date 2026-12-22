@@ -75,7 +75,18 @@ pub struct Grid {
     pub pmenu_hl: HashMap<String, u64>,
     /// hl_group_set で知らされた MsgSeparator (メッセージが画面を押し上げたときの区切り行) の属性 ID
     pub msgsep_hl: Option<u64>,
+    /// 別の nvim に繋ぎ替える指示 (:restart / :connect)。GUI が取り出して処理する
+    pub relink: Option<Relink>,
     pub dirty: bool,
+}
+
+/// 繋ぎ替えの指示
+#[derive(Debug, Clone, PartialEq)]
+pub enum Relink {
+    /// :restart。いまの nvim が終わったら addr へ。config は新しい接続に戻す設定 (nvim_chan_set。0.13 以降)
+    Restart { addr: String, config: Option<Value> },
+    /// :connect。すぐに addr へ
+    Connect { addr: String },
 }
 
 impl Default for Grid {
@@ -99,6 +110,7 @@ impl Default for Grid {
             linespace: 0,
             pmenu_hl: HashMap::new(),
             msgsep_hl: None,
+            relink: None,
             dirty: false,
             tabs: Vec::new(),
             curtab: Value::Nil,
@@ -113,6 +125,23 @@ impl Grid {
             default_bg: Rgb(0x000000),
             default_sp: Rgb(0xff0000),
             ..Default::default()
+        }
+    }
+
+    /// 別の nvim に繋ぎ替えたときの、まっさらなグリッド。
+    /// フォントや色など GUI がもう反映しているものは残す (新しい nvim の値と違えば、変わったとして反映し直される)
+    pub fn for_new_server(&self) -> Self {
+        Grid {
+            default_fg: self.default_fg,
+            default_bg: self.default_bg,
+            default_sp: self.default_sp,
+            guifont: self.guifont.clone(),
+            guifontwide: self.guifontwide.clone(),
+            linespace: self.linespace,
+            mode_name: self.mode_name.clone(),
+            tabs: self.tabs.clone(),
+            curtab: self.curtab.clone(),
+            ..Grid::new()
         }
     }
 
@@ -283,6 +312,17 @@ impl Grid {
                             self.msgsep_hl = a[1].as_u64();
                         }
                     }
+                    "restart" => {
+                        if let Some(addr) = a.first().and_then(|v| v.as_str()) {
+                            let config = a.get(1).filter(|v| v.is_map()).cloned();
+                            self.relink = Some(Relink::Restart { addr: addr.to_string(), config });
+                        }
+                    }
+                    "connect" => {
+                        if let Some(addr) = a.first().and_then(|v| v.as_str()) {
+                            self.relink = Some(Relink::Connect { addr: addr.to_string() });
+                        }
+                    }
                     "flush" => flushed = true,
                     _ => {}
                 }
@@ -426,6 +466,37 @@ mod tests {
         assert_eq!(g.colors(10).2, Rgb(1));
         assert_eq!(g.colors(11).2, Rgb(2));
         assert_eq!(g.colors(12).3.underline, None);
+    }
+
+    #[test]
+    fn restart_and_connect_events_ask_for_relink() {
+        let mut g = Grid::new();
+        // 0.12: アドレスだけ
+        g.apply_redraw(&[ev("restart", vec![Value::from("pipe1")])]);
+        assert_eq!(g.relink.take(), Some(Relink::Restart { addr: "pipe1".into(), config: None }));
+        // 0.13: 接続の設定が付く
+        let cfg = Value::Map(vec![(Value::from("detach"), Value::from(false))]);
+        g.apply_redraw(&[ev("restart", vec![Value::from("pipe2"), cfg.clone()])]);
+        assert_eq!(g.relink.take(), Some(Relink::Restart { addr: "pipe2".into(), config: Some(cfg) }));
+        g.apply_redraw(&[ev("connect", vec![Value::from("127.0.0.1:6666")])]);
+        assert_eq!(g.relink.take(), Some(Relink::Connect { addr: "127.0.0.1:6666".into() }));
+        // 壊れた引数は無視する
+        g.apply_redraw(&[ev("restart", vec![]), ev("connect", vec![Value::from(1)])]);
+        assert_eq!(g.relink, None);
+    }
+
+    #[test]
+    fn grid_for_new_server_keeps_only_what_the_gui_already_applied() {
+        let mut g = Grid::new();
+        g.resize(4, 2);
+        g.guifont = Some("Consolas:h11".into());
+        g.linespace = 3;
+        g.default_bg = Rgb(0x112233);
+        g.hl.insert(5, HlAttr::default());
+        g.busy = true;
+        let n = g.for_new_server();
+        assert_eq!((n.guifont.as_deref(), n.linespace, n.default_bg), (Some("Consolas:h11"), 3, Rgb(0x112233)));
+        assert!(n.cells.is_empty() && n.hl.is_empty() && !n.busy);
     }
 
     #[test]

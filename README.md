@@ -32,6 +32,7 @@ gvim handled all of these. I wanted to enjoy Neovim on Windows too, so I built t
 - **Modeless selection**: drag over the command line, the message line, or anywhere with Shift held, and the screen text is highlighted; Ctrl+C copies it to the clipboard. Like gvim, for the text Neovim will not let you select otherwise
 - **Close confirmation**: for each modified buffer, the GUI switches to its tab and asks Yes / No / Cancel in a dialog. No more answering a command-line prompt for every buffer
 - **Title bar**: Windows 11 dark title bar, colored to match your color scheme background
+- **`:restart` and `:connect`** (Neovim 0.12 or later): the window stays open and switches to the restarted Neovim, or to another one at a named pipe or `host:port`. Closing a window attached with `:connect` only disconnects; that Neovim keeps running, unsaved changes included (`:qa` ends it)
 - `guifont` with a comma-separated fallback list (missing fonts are skipped), window position and size remembered
 - F13 to F24, the numeric keypad, and keys that have no Vim name (Muhenkan, Henkan, Eisu, the Apps key, media keys) all reach Neovim (see below)
 - **Keys work like gvim**: Ctrl+symbol follows the characters your keyboard layout produces (on the Japanese layout Ctrl+6 is `<C-6>` and Ctrl+Shift+6 is `<C-^>`). A US keyboard used with the Windows Japanese layout setting can be read as US through the settings file
@@ -178,6 +179,9 @@ Run the tests with `cargo test --release` (the Lua side is checked with `nvim --
 - In buffers with many folds or wrapped lines, the scrollbar thumb position is an approximation based on line numbers
 - With the Windows Japanese layout setting, the <code>`</code> key of a US keyboard is taken by the IME as Hankaku/Zenkaku
 - `:popup` menus, `ext_cmdline` and the other extended UIs are not used
+- In Neovim 0.12, `:connect!` ends the old Neovim, which can exit before the window learns where to switch, and the window then closes. Use `:connect` without `!` there (the old Neovim keeps running)
+- `:connect ssh://...` does not work: Neovim does not support it with the OpenSSH that comes with Windows. `:connect` without an address does not list Neovim instances running on Windows either, so give the address (`:echo v:servername` in the other Neovim shows it)
+- While attached to a Neovim on another machine or in WSL, files dropped on the window are not found there, because their paths are Windows paths
 
 ## License
 

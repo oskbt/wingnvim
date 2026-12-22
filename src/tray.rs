@@ -19,12 +19,20 @@ pub fn instance_mark() -> usize {
     instance_tag().map(|t| t.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)) as usize | 1).unwrap_or(0)
 }
 
-/// 範囲の印を窓に付ける (なければ何もしない)
+/// 範囲の印を窓に付ける (なければ外す)
 pub unsafe fn mark_instance(h: HWND) {
     let m = instance_mark();
     if m != 0 {
         let _ = SetPropW(h, INSTANCE_PROP, HANDLE(m as *mut _));
+    } else {
+        let _ = RemovePropW(h, INSTANCE_PROP);
     }
+}
+
+/// どの範囲の窓とも見なされないようにする (ほかの窓からファイルやタブを渡されない)。
+/// 範囲の印は必ず奇数なので、偶数の印はどれとも一致しない
+pub unsafe fn unmark_instance(h: HWND) {
+    let _ = SetPropW(h, INSTANCE_PROP, HANDLE(2 as *mut _));
 }
 
 /// 自分と同じ範囲の窓か

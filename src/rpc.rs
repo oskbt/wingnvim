@@ -1,8 +1,9 @@
-//! nvim --embed との msgpack-rpc 通信。
+//! nvim との msgpack-rpc 通信。ふだんは自分で起動した nvim --embed の標準入出力、
+//! :restart / :connect のあとは名前付きパイプか TCP で話す (link.rs)。
 //! 読み取りスレッドが stdout を解析し、UI スレッドへ mpsc + PostMessage で渡す。
 
 use rmpv::Value;
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -16,19 +17,33 @@ pub enum Msg {
 }
 
 pub struct Rpc {
-    stdin: Mutex<std::process::ChildStdin>,
-    next_id: AtomicU64,
+    stdin: Mutex<Box<dyn Write + Send>>,
     pub rx: Receiver<Msg>,
-    child: Child,
+    /// 自分で起動した nvim (繋ぎ直した相手なら None)
+    child: Option<Child>,
+    /// nvim のプロセス id (TCP で繋いだ相手は分からない)
+    pid: Option<u32>,
     /// nvim の標準エラー出力 (起動失敗時の表示用)
     pub stderr: Arc<Mutex<String>>,
 }
 
+/// リクエストの通し番号。繋ぎ直しても続きから振る (前の nvim への依頼と取り違えないように)
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 impl Rpc {
-    /// nvim のプロセスのハンドル (メモリの固定などに使う)
+    /// nvim のプロセスのハンドル (メモリの固定などに使う)。繋ぎ直した相手なら null
     pub fn process_handle(&self) -> *mut std::ffi::c_void {
         use std::os::windows::io::AsRawHandle;
-        self.child.as_raw_handle() as *mut _
+        self.child.as_ref().map(|c| c.as_raw_handle() as *mut _).unwrap_or(std::ptr::null_mut())
+    }
+
+    /// 動いている nvim に繋ぐ (addr は名前付きパイプか host:port)。繋がるまで待つので UI スレッドでは呼ばない
+    pub fn connect(addr: &str) -> std::io::Result<Rpc> {
+        let c = crate::link::connect(addr)?;
+        let (tx, rx) = channel();
+        let r = c.reader;
+        std::thread::spawn(move || reader(r, tx));
+        Ok(Rpc { stdin: Mutex::new(c.writer), rx, child: None, pid: c.pid, stderr: Default::default() })
     }
 }
 
@@ -69,15 +84,14 @@ impl Rpc {
         let (tx, rx) = channel();
         let err_buf = Arc::new(Mutex::new(String::new()));
         let rpc = Arc::new(Rpc {
-            stdin: Mutex::new(stdin),
-            next_id: AtomicU64::new(1),
+            stdin: Mutex::new(Box::new(stdin)),
             rx,
-            child,
+            pid: Some(child.id()),
+            child: Some(child),
             stderr: err_buf.clone(),
         });
         std::thread::spawn(move || reader(stdout, tx));
         std::thread::spawn(move || {
-            use std::io::Read;
             let mut r = stderr;
             let mut buf = Vec::new();
             let _ = r.read_to_end(&mut buf);
@@ -91,8 +105,9 @@ impl Rpc {
     /// nvim を子プロセス (LSP サーバーなど) ごと止める
     pub fn kill_tree(&self) {
         use std::os::windows::process::CommandExt;
+        let Some(pid) = self.pid else { return };
         let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &self.child.id().to_string()])
+            .args(["/T", "/F", "/PID", &pid.to_string()])
             .creation_flags(0x0800_0000)
             .output();
     }
@@ -108,7 +123,7 @@ impl Rpc {
 
     /// 応答は Msg::Response で返る (id を返す)。
     pub fn request(&self, method: &str, params: Vec<Value>) -> u64 {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         self.send(Value::Array(vec![
             Value::from(0),
             Value::from(id),
@@ -150,7 +165,7 @@ impl Rpc {
     }
 }
 
-fn reader(stdout: std::process::ChildStdout, tx: Sender<Msg>) {
+fn reader(stdout: impl Read, tx: Sender<Msg>) {
     let mut r = BufReader::new(stdout);
     loop {
         let v = match rmpv::decode::read_value(&mut r) {

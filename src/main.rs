@@ -14,6 +14,7 @@ mod lua_tests;
 #[cfg(test)]
 mod wsl_tests;
 mod render;
+mod link;
 mod rpc;
 mod settings;
 mod filecheck;
@@ -256,6 +257,31 @@ struct App {
     /// 待機ウィンドウの空打ち (standby::PREWARM_LUA) の応答待ち
     prewarm_req: Option<u64>,
     watch: Option<standby::Watch>,
+    /// :restart で繋ぎ替える先 (いまの nvim が終わるのを待っている) と、指示が来た時刻
+    restart: Option<(String, Option<Value>, std::time::Instant)>,
+    /// 繋ぎ替えの最中
+    relinking: Option<Relinking>,
+    /// nvim は自分で起動したもの (:restart のあとも)。false なら :connect で繋いだ相手で、
+    /// ほかの画面も使っているかもしれないので、窓を閉じるときに終了させない
+    owns_nvim: bool,
+}
+
+/// 繋ぎ替え: 裏のスレッドで繋ぎ、結果を rx で受け取る
+struct Relinking {
+    to: Attach,
+    rx: std::sync::mpsc::Receiver<std::io::Result<Rpc>>,
+    /// 失敗したら理由を見せる
+    show_error: bool,
+}
+
+/// nvim に UI として付くときの事情
+enum Attach {
+    /// 起動した nvim
+    Launch,
+    /// :restart で起動し直された nvim。中身は接続の設定 (nvim_chan_set)
+    Restart(Option<Value>),
+    /// :connect で指定された、もう動いている nvim (アドレス)
+    Connect(String),
 }
 
 thread_local! {
@@ -276,10 +302,15 @@ struct Loading {
     id: u64,
     /// タスクトレイ待機が有効なのに待機ウィンドウがなく、普通に起動した (その理由も見せる)
     no_standby: bool,
+    /// :connect で繋いでいる (起動ではない)
+    connecting: bool,
 }
 
 impl Loading {
     fn lines(&self) -> Vec<&'static str> {
+        if self.connecting {
+            return vec!["nvim に接続しています…"];
+        }
         let mut v = vec!["nvim を起動しています… (init.vim・プラグインを読み込み中)"];
         if self.no_standby {
             v.push("タスクトレイの待機ウィンドウがまだ用意できていないため、普通に起動しています");
@@ -782,6 +813,9 @@ fn main() {
                 taken_req: None,
                 prewarm_req: None,
                 watch: None,
+                restart: None,
+                relinking: None,
+                owns_nvim: true,
             })
         });
         // [window] columns / lines があればその大きさにする
@@ -802,37 +836,10 @@ fn main() {
         let _ = GetClientRect(hwnd, &mut rc);
         with_app(|app| {
             app.client = ((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
-            let (cols, rows) = app.grid_size();
-            // ini の値を nvim のオプションにも入れておく (--embed では init.vim は ui_attach の後に読まれるので、
-            // _vimrc に set guifont= などがあればそちらが勝つ)。
-            let set = |name: &str, v: Value| {
-                app.rpc.notify("nvim_set_option_value", vec![Value::from(name), v, Value::Map(vec![])]);
-            };
-            if let Some(f) = app.cfg.guifont() {
-                set("guifont", Value::from(f));
-            }
-            if let Some(w) = &app.cfg.wide {
-                set("guifontwide", Value::from(w.as_str()));
-            }
-            if app.cfg.linespace != 0.0 {
-                set("linespace", Value::from(app.cfg.linespace as i64));
-            }
-            let mut opts = Vec::new();
-            opts.push((Value::from("rgb"), Value::from(true)));
-            opts.push((Value::from("ext_linegrid"), Value::from(true)));
-            opts.push((Value::from("ext_tabline"), Value::from(true)));
-            app.rpc.request("nvim_ui_attach", vec![Value::from(cols), Value::from(rows), Value::Map(opts)]);
-            app.attached = true;
-            // nvimgui_* 関数を定義する。以下で使うので先に送る (nvim は受け取った順に処理する)
-            let lua_opts = Value::Map(vec![(Value::from("wsl_fix"), Value::from(app.cfg.wsl_fix))]);
-            let id = app.rpc.request("nvim_exec_lua", vec![Value::from(SETUP_LUA), Value::Array(vec![lua_opts])]);
-            // この応答は nvim が起動処理を終えてから返る。それまで「読み込み中」を出す
-            app.loading = Some(Loading { id, no_standby });
-            app.source_gvimrc();
+            app.attach(Attach::Launch, no_standby);
             if SHOW_INFO.load(std::sync::atomic::Ordering::Relaxed) {
                 app.show_info();
             }
-            app.refresh_cellwidths();
             // 設定ファイルの書き間違いは、窓が見えたときにダイアログで知らせる (待機ウィンドウは表示されたとき)
             if !app.standby {
                 app.show_config_warnings();
@@ -841,7 +848,6 @@ fn main() {
                 // 別ウィンドウから移されたバッファの中身を現在のバッファに入れ、一時ファイルは消す
                 app.receive_text_file(f);
             }
-            log(&format!("attached {cols}x{rows}"));
         });
 
         let mut msg = MSG::default();
@@ -1034,14 +1040,53 @@ vim.api.nvim_win_set_cursor(0, { 1, 0 })
 "#;
 
 /// nvim 側に仕込む Lua: スクロール位置を rpcnotify で GUI に送る。
+/// :restart で起動された nvim は自分でコンソールを作り、既定のターミナル (Windows Terminal など) がそれを窓として
+/// 出す。その窓を閉じると nvim ごと終わってしまうので、コンソールから離れて窓を消し、窓のないコンソールに付け替える
+/// (付け替えは Windows 11 24H2 から。それより前はコンソールなしのまま動く)
+const HIDE_CONSOLE_LUA: &str = r#"
+pcall(function()
+  local ffi = require('ffi')
+  ffi.cdef([[
+    int FreeConsole(void);
+    typedef struct { int mode; int use_show; unsigned short show; } nvimgui_console_options;
+    long AllocConsoleWithOptions(nvimgui_console_options *options, int *result);
+    int SetStdHandle(unsigned long which, void *handle);
+  ]])
+  local k = ffi.load('kernel32')
+  k.FreeConsole()
+  -- 離れたコンソールのハンドルが残っていると :terminal の中のプログラムに渡り、出力が画面に出なくなる
+  for which = -12, -10 do
+    k.SetStdHandle(ffi.cast('unsigned long', which), nil)
+  end
+  local ALLOC_CONSOLE_MODE_NO_WINDOW = 2
+  k.AllocConsoleWithOptions(ffi.new('nvimgui_console_options', { ALLOC_CONSOLE_MODE_NO_WINDOW, 0, 0 }), nil)
+end)
+"#;
+
 const SETUP_LUA: &str = r#"
 -- 関数の定義は UI がなくても行う (nvim --clean --headless でテストするため)。
 -- UI への通知 (nvimgui_wins) だけは UI が付いているときに仕掛ける
 -- 引数: GUI の設定 { wsl_fix = bool } (wingnvim.ini)。なければ既定
 local nvimgui_opts = (...) or {}
 if type(nvimgui_opts) ~= 'table' then nvimgui_opts = {} end
-local ch
-for _, ui in ipairs(vim.api.nvim_list_uis()) do ch = ui.chan end
+-- 付いている wingnvim のチャネル。:connect で同じ nvim に複数の窓が付くことがあるので、知らせは全部に送る
+local function chans()
+  local list = {}
+  for _, ui in ipairs(vim.api.nvim_list_uis()) do
+    local ok, info = pcall(vim.api.nvim_get_chan_info, ui.chan)
+    if ok and info.client and info.client.name == 'wingnvim' then list[#list + 1] = ui.chan end
+  end
+  return list
+end
+local function tell(...)
+  for _, c in ipairs(chans()) do pcall(vim.rpcnotify, c, ...) end
+end
+-- この nvim は GUI と別のマシン (WSL も含む) で動いているか。ファイルのパスが GUI 側では通じない
+function _G.nvimgui_remote()
+  if vim.fn.has('win32') == 0 then return true end
+  local host = nvimgui_opts.host or ''
+  return host ~= '' and (vim.env.COMPUTERNAME or ''):lower() ~= host:lower()
+end
 local function send()
   local list = {}
   for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
@@ -1057,7 +1102,7 @@ local function send()
   local ls = vim.o.laststatus
   local own = (ls == 2 or (ls == 1 and #list > 1)) and 1 or 0
   for _, e in ipairs(list) do e[8] = own end
-  if ch then vim.rpcnotify(ch, 'nvimgui_wins', list) end
+  tell('nvimgui_wins', list)
   return list
 end
 _G.nvimgui_wins = send
@@ -1089,7 +1134,8 @@ _G.nvimgui_report_files = function()
       end
     end
   end
-  if ch then vim.rpcnotify(ch, 'nvimgui_files', list) end
+  -- 別のマシンのファイルは GUI からは調べられない
+  tell('nvimgui_files', nvimgui_remote() and {} or list)
   return list
 end
 -- GUI が「書き換えられた」と見つけたバッファだけ確認する (nvim が自分の記録と比べて、読み直すか聞く。
@@ -1115,9 +1161,10 @@ _G.nvimgui_unreachable = function(bufs)
 end
 -- 情報の一覧 (設定・読み込んだスクリプト・マッピングなど) を新しいタブに出す。GUI 側の情報と合わせるので GUI に頼む
 pcall(vim.api.nvim_create_user_command, 'WingnvimInfo', function()
-  if ch then vim.rpcnotify(ch, 'nvimgui_info') end
+  local c = chans()
+  if #c > 0 then vim.rpcnotify(c[#c], 'nvimgui_info') end
 end, { desc = 'wingnvim: 設定・読み込んだスクリプト・マッピングの一覧を出す' })
-if ch then
+if #chans() > 0 then
   local g = vim.api.nvim_create_augroup('nvimgui', { clear = true })
   vim.api.nvim_create_autocmd(
     { 'WinScrolled', 'WinResized', 'WinNew', 'WinClosed', 'TabEnter', 'CursorMoved', 'CursorMovedI', 'BufEnter', 'WinEnter',
@@ -1427,6 +1474,158 @@ end
 "#;
 
 impl App {
+    /// nvim に UI として付き、GUI 用の関数を仕込む
+    fn attach(&mut self, how: Attach, no_standby: bool) {
+        let (cols, rows) = self.grid_size();
+        match &how {
+            Attach::Launch => {}
+            // user の設定 (:detach! など) が勝つよう、付く前に戻す
+            Attach::Restart(config) => {
+                self.rpc.notify("nvim_exec_lua", vec![Value::from(HIDE_CONSOLE_LUA), Value::Array(vec![])]);
+                if let Some(c) = config {
+                    self.rpc.notify("nvim_chan_set", vec![Value::from(0), c.clone()]);
+                }
+            }
+            Attach::Connect(addr) => {
+                // 0.13 より前にはない (エラーは記録に残るだけ)
+                let c = Value::Map(vec![(Value::from("addr"), Value::from(addr.as_str()))]);
+                self.rpc.request("nvim_chan_set", vec![Value::from(0), c]);
+            }
+        }
+        let connecting = matches!(how, Attach::Connect(_));
+        // ini の値を nvim のオプションにも入れておく (--embed では init.vim は ui_attach の後に読まれるので、
+        // _vimrc に set guifont= などがあればそちらが勝つ)。
+        // もう動いている nvim (:connect) では、その nvim の値を上書きしない
+        if !connecting {
+            let set = |name: &str, v: Value| {
+                self.rpc.notify("nvim_set_option_value", vec![Value::from(name), v, Value::Map(vec![])]);
+            };
+            if let Some(f) = self.cfg.guifont() {
+                set("guifont", Value::from(f));
+            }
+            if let Some(w) = &self.cfg.wide {
+                set("guifontwide", Value::from(w.as_str()));
+            }
+            if self.cfg.linespace != 0.0 {
+                set("linespace", Value::from(self.cfg.linespace as i64));
+            }
+        }
+        // 同じ nvim に複数の窓が付いていても、それぞれに知らせを送れるよう名乗っておく (SETUP_LUA の chans)
+        self.rpc.notify(
+            "nvim_set_client_info",
+            vec![Value::from("wingnvim"), Value::Map(vec![]), Value::from("ui"), Value::Map(vec![]), Value::Map(vec![])],
+        );
+        let opts = vec![
+            (Value::from("rgb"), Value::from(true)),
+            (Value::from("ext_linegrid"), Value::from(true)),
+            (Value::from("ext_tabline"), Value::from(true)),
+        ];
+        self.rpc.request("nvim_ui_attach", vec![Value::from(cols), Value::from(rows), Value::Map(opts)]);
+        self.attached = true;
+        // nvimgui_* 関数を定義する。以下で使うので先に送る (nvim は受け取った順に処理する)
+        let lua_opts = Value::Map(vec![
+            (Value::from("wsl_fix"), Value::from(self.cfg.wsl_fix)),
+            (Value::from("host"), Value::from(std::env::var("COMPUTERNAME").unwrap_or_default())),
+        ]);
+        let lua = format!("{SETUP_LUA}\nreturn nvimgui_remote()");
+        let id = self.rpc.request("nvim_exec_lua", vec![Value::from(lua), Value::Array(vec![lua_opts])]);
+        // この応答は nvim が起動処理を終えてから返る。それまで「読み込み中」を出す
+        self.loading = Some(Loading { id, no_standby, connecting });
+        if !connecting {
+            self.source_gvimrc();
+        }
+        self.cellw_key = None;
+        self.refresh_cellwidths();
+        log(&format!("attached {cols}x{rows}"));
+    }
+
+    /// addr の nvim への繋ぎ替えを始める (繋ぐのは裏のスレッド。結果は handle_msgs で受け取る)
+    fn begin_relink(&mut self, addr: String, to: Attach, show_error: bool) {
+        log(&format!("relink: connecting to {addr}"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.loading = Some(Loading { id: 0, no_standby: false, connecting: matches!(to, Attach::Connect(_)) });
+        self.relinking = Some(Relinking { to, rx, show_error });
+        self.attached = false;
+        let h = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let _ = tx.send(Rpc::connect(&addr));
+            unsafe {
+                let _ = PostMessageW(HWND(h as *mut _), WM_RPC, WPARAM(0), LPARAM(0));
+            }
+        });
+        self.redraw();
+    }
+
+    /// 繋ぎ替えの結果が来ていれば受け取る
+    fn poll_relink(&mut self) {
+        let Some(res) = self.relinking.as_ref().and_then(|r| r.rx.try_recv().ok()) else { return };
+        let Some(r) = self.relinking.take() else { return };
+        match res {
+            Ok(rpc) => {
+                log("relink: connected");
+                self.rpc = Arc::new(rpc);
+                self.forget_server();
+                if matches!(r.to, Attach::Connect(_)) {
+                    self.owns_nvim = false;
+                }
+                self.attach(r.to, false);
+                self.redraw();
+            }
+            Err(e) => {
+                log(&format!("relink: failed: {e}"));
+                if !self.standby {
+                    self.save_state();
+                }
+                if r.show_error && !self.standby {
+                    self.queue_dialog(Dialog::Fatal(format!("nvim に接続できませんでした:\n{e}")));
+                } else {
+                    unsafe { PostQuitMessage(0) };
+                }
+            }
+        }
+    }
+
+    /// 前の nvim についての記憶 (画面・応答待ち・途中の操作) を捨てる
+    fn forget_server(&mut self) {
+        self.unhide("relinked");
+        self.grid = self.grid.for_new_server();
+        self.wins.clear();
+        self.drag = None;
+        self.drag_pending = None;
+        self.drag_want = None;
+        self.hover_bar = None;
+        self.hover_sep = false;
+        self.sep_press = None;
+        self.sep_resize = None;
+        self.mouse_down = None;
+        self.tab_drag = None;
+        self.tab_drag_at = None;
+        self.tab_drop_pending = None;
+        self.sel = None;
+        self.closing = None;
+        self.close_wait = None;
+        self.force_asked = false;
+        self.probe = None;
+        self.prompt_probe = None;
+        self.unresponsive_since = None;
+        self.blocking = None;
+        self.watch_files.clear();
+        self.check_job += 1;
+        self.unreachable.clear();
+        self.unreachable_now.clear();
+        self.restart = None;
+        self.prewarm_req = None;
+        self.watch_req = None;
+        if self.taken_req.take().is_some() {
+            // 次の待機ウィンドウの用意は、開き終えたという応答を待たずに頼む
+            if let Some(t) = tray::tray_window() {
+                unsafe {
+                    let _ = PostMessageW(t, tray::WM_STANDBY_TAKEN, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+
     /// タブバーの高さ (px)
     /// タブ 1 段の高さ
     fn tab_row_h(&self) -> f32 {
@@ -1731,7 +1930,11 @@ impl App {
         }
         if last {
             // 最後のタブを出したらこのウィンドウは空になるので閉じる
-            self.rpc.notify("nvim_command", vec![Value::from("confirm qall")]);
+            if self.owns_nvim {
+                self.rpc.notify("nvim_command", vec![Value::from("confirm qall")]);
+            } else {
+                self.disconnect();
+            }
         }
     }
 
@@ -1808,8 +2011,21 @@ impl App {
         }
     }
 
+    /// nvim は動かしたまま窓を閉じる (接続はプロセスの終了で切れる)
+    fn disconnect(&mut self) {
+        log("close: disconnect");
+        self.save_state();
+        unsafe { PostQuitMessage(0) };
+    }
+
     /// 閉じる手順の開始: 変更のあるバッファを問い合わせる
     fn begin_close(&mut self) {
+        // :connect で繋いだ nvim は終了させない (変更は向こうに残る)。
+        // 繋ぎ替えの途中なら、確かめる相手がいないのでそのまま閉じる
+        if !self.owns_nvim || self.relinking.is_some() {
+            self.disconnect();
+            return;
+        }
         if self.closing.is_some() || self.close_wait.is_some() {
             // 閉じる途中でもう一度 X: nvim が止まっていれば強制的に閉じるか聞く
             self.offer_force_close(true);
@@ -2441,6 +2657,7 @@ impl App {
 
     fn handle_msgs(&mut self) {
         let mut need_paint = false;
+        self.poll_relink();
         loop {
             let m = match self.rpc.rx.try_recv() {
                 Ok(m) => m,
@@ -2457,6 +2674,15 @@ impl App {
                     let had_mode = self.grid.mode_name.clone();
                     if self.grid.apply_redraw(&events) {
                         need_paint = true;
+                    }
+                    match self.grid.relink.take() {
+                        // いまの nvim が終わる (接続が閉じる) のを待ってから繋ぐ。終わらなければ何も変わらない
+                        Some(grid::Relink::Restart { addr, config }) => {
+                            log(&format!("restart: next is {addr}"));
+                            self.restart = Some((addr, config, std::time::Instant::now()));
+                        }
+                        Some(grid::Relink::Connect { addr }) => self.begin_relink(addr.clone(), Attach::Connect(addr), true),
+                        None => {}
                     }
                     if self.cfg.ime_off_in_normal && grid::leaves_input_mode(&had_mode, &self.grid.mode_name) {
                         // nvim は 'iminsert' で Windows の IME を動かさないので、GUI が切る (gvim と同じ動き)
@@ -2530,6 +2756,13 @@ impl App {
                     if self.loading.as_ref().is_some_and(|l| l.id == id) {
                         log("nvim ready");
                         self.loading = None;
+                        // ほかのマシンや WSL の nvim に繋いだ窓には、ほかの窓やエクスプローラーからファイルを渡させない
+                        // (こちらのパスは向こうでは開けない)
+                        if matches!(&_res, Ok(Value::Boolean(true))) {
+                            unsafe { tray::unmark_instance(self.hwnd) };
+                        } else {
+                            unsafe { tray::mark_instance(self.hwnd) };
+                        }
                         if self.standby {
                             // 最初の描画は遅い (Direct2D・フォントの準備で 100 ms 以上かかることがある)。
                             // 隠れているうちに一度描いておき、表示したときにすぐ文字が出るようにする
@@ -2593,6 +2826,15 @@ impl App {
                         if let (Some(t), Some((id, _))) = (self.drag_want.take(), self.drag) {
                             self.request_topline(id, t);
                         }
+                    }
+                }
+                Msg::Exit if self.relinking.is_some() => log("relink: old connection closed"),
+                Msg::Exit if self.restart.is_some() => {
+                    if let Some((addr, config, at)) = self.restart.take() {
+                        // :restart が (未保存などで) 取りやめになったあと普通に終了したなら、繋ぐ先はもうない。
+                        // そのときは理由を見せずに閉じる
+                        let fresh = at.elapsed().as_secs() < 10;
+                        self.begin_relink(addr, Attach::Restart(config), fresh);
                     }
                 }
                 Msg::Exit => unsafe {
