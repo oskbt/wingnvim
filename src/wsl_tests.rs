@@ -6,12 +6,20 @@
 use crate::lua_tests::lua_test;
 use std::process::Command;
 
+/// コンソールの窓を出さずに wsl を呼ぶ (テストの exe にはコンソールがないので、付けないと毎回出る)
+fn wsl() -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = Command::new("wsl");
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
 /// テストに使うディストリ名 (なければ None)
 fn distro() -> Option<String> {
     if let Ok(d) = std::env::var("NVIMGUI_TEST_WSL_DISTRO") {
         return Some(d);
     }
-    let out = Command::new("wsl").args(["-l", "-q"]).output().ok()?;
+    let out = wsl().args(["-l", "-q"]).output().ok()?;
     // wsl -l の出力は UTF-16LE
     let words: Vec<u16> = out.stdout.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let s = String::from_utf16_lossy(&words);
@@ -20,7 +28,7 @@ fn distro() -> Option<String> {
 
 /// WSL 側で sh -c を実行して標準出力を返す
 fn sh(d: &str, cmd: &str) -> String {
-    let out = Command::new("wsl").args(["-d", d, "--", "sh", "-c", cmd]).output().expect("wsl");
+    let out = wsl().args(["-d", d, "--", "sh", "-c", cmd]).output().expect("wsl");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 

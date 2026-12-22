@@ -857,7 +857,11 @@ pub mod tests {
         std::fs::create_dir_all(&dir).ok()?;
         let script = dir.join("t.lua");
         std::fs::write(&script, lua).ok()?;
-        let out = std::process::Command::new("nvim").args(["--clean", "--headless", "-l"]).arg(&script).output().ok()?;
+        use std::os::windows::process::CommandExt;
+        let mut nvim = std::process::Command::new("nvim");
+        // テストの exe にはコンソールがないので、付けないと nvim ごとにコンソールの窓が出る
+        nvim.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let out = nvim.args(["--clean", "--headless", "-l"]).arg(&script).output().ok()?;
         let _ = std::fs::remove_dir_all(&dir);
         let s = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
         Some(s)

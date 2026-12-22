@@ -165,11 +165,13 @@ mod tests {
     }
 
     fn serve(addr: &str) -> Option<Server> {
+        use std::os::windows::process::CommandExt;
         Command::new("nvim")
             .args(["--clean", "--headless", "--listen", addr])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .spawn()
             .ok()
             .map(Server)
