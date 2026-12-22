@@ -1,6 +1,6 @@
 //! Direct2D / DirectWrite によるグリッド描画。
 
-use crate::grid::{Grid, Rgb};
+use crate::grid::{Grid, Rgb, Underline};
 use crate::Bar;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::HWND;
@@ -63,6 +63,54 @@ unsafe fn fit_glyph(layout: &IDWriteTextLayout, maxw: f32, x: f32, avail: f32, g
 /// はみ出させたりインクを中央に寄せたりせず、字形の枠を桁の枠にそのまま合わせる
 fn joins_cells(text: &str) -> bool {
     matches!(text.chars().next().map(|c| c as u32), Some(0x2500..=0x259F | 0xE0B0..=0xE0BF))
+}
+
+/// 文字の下に引く線の寸法 (px)。行の高さ・文字の大きさから決め、どの種類も行の枠の中に収める
+struct LineMetrics {
+    /// 行の高さ
+    ch: f32,
+    /// 線の太さ
+    t: f32,
+    /// 波線の高さ (線の太さを含む)
+    curl_h: f32,
+}
+
+impl LineMetrics {
+    /// px: 文字の大きさ、ch: 行の高さ、baseline: 行の上端からベースラインまで
+    fn new(px: f32, ch: f32, baseline: f32) -> Self {
+        let t = (px * 0.05).round().max(1.0);
+        // 波は文字に重ならないようベースラインより下に収める。ただし波と分かる高さは残す
+        let least = t + 2.0;
+        let curl_h = (px * 0.2).round().min((ch - baseline).floor()).max(least);
+        LineMetrics { ch, t, curl_h }
+    }
+
+    /// x0〜x1 に引く線の四角 (左, 上, 右, 下)。上下は行の上端から。波線は含まない。
+    /// 点と破線の位置は x0 からでなく画面の左端から数えるので、属性の違うセルが並んでも間隔が揃う
+    fn rects(&self, kind: Underline, x0: f32, x1: f32) -> Vec<(f32, f32, f32, f32)> {
+        let (ch, t) = (self.ch, self.t);
+        let one = ch - t - 1.0;
+        let broken = |on: f32, off: f32| {
+            let step = on + off;
+            ((x0 / step).floor() as i64..(x1 / step).ceil() as i64)
+                .map(|k| k as f32 * step)
+                .map(|x| (x.max(x0), one, (x + on).min(x1), one + t))
+                .filter(|r| r.2 > r.0)
+                .collect()
+        };
+        match kind {
+            Underline::Curl => Vec::new(),
+            Underline::Line => vec![(x0, one, x1, one + t)],
+            Underline::Double => vec![(x0, ch - t * 3.0, x1, ch - t * 2.0), (x0, ch - t, x1, ch)],
+            Underline::Dotted => broken(t, t),
+            Underline::Dashed => broken(t * 4.0, t * 2.0),
+        }
+    }
+
+    /// 波線の中心が通る高さ (上端, 下端)。行の上端から
+    fn curl(&self) -> (f32, f32) {
+        (self.ch - self.curl_h + self.t / 2.0, self.ch - self.t / 2.0)
+    }
 }
 
 /// 文字を描くときのオプション。カラーフォント (絵文字) は色付きで描く。指定しないと単色の輪郭になる
@@ -400,6 +448,32 @@ impl Renderer {
         Ok(())
     }
 
+    /// cells 桁ぶんの波線。1 桁で 1 周期とし、桁の境目は必ず山 (傾き 0) にするので、
+    /// 属性の違うセルが隣り合っても波がつながる
+    unsafe fn draw_curl(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, lm: &LineMetrics, x0: f32, y: f32, cells: usize) -> windows::core::Result<()> {
+        let (top, bottom) = lm.curl();
+        let (top, bottom) = (y + top, y + bottom);
+        let half = self.cell_w / 2.0;
+        // 半周期の余弦を 3 次ベジェで近似するときの制御点までの距離
+        let k = half * 0.3642;
+        let geo = self.d2d.CreatePathGeometry()?;
+        let sink = geo.Open()?;
+        sink.BeginFigure(D2D_POINT_2F { x: x0, y: top }, D2D1_FIGURE_BEGIN_HOLLOW);
+        for i in 0..cells * 2 {
+            let x = x0 + i as f32 * half;
+            let (from, to) = if i % 2 == 0 { (top, bottom) } else { (bottom, top) };
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F { x: x + k, y: from },
+                point2: D2D_POINT_2F { x: x + half - k, y: to },
+                point3: D2D_POINT_2F { x: x + half, y: to },
+            });
+        }
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        sink.Close()?;
+        rt.DrawGeometry(&geo, brush, lm.t, None);
+        Ok(())
+    }
+
     /// 画面全体を描画する。preedit は IME 未確定文字列。
     /// bars: ウィンドウごとのスクロールバー。
     pub fn paint(
@@ -424,6 +498,7 @@ impl Renderer {
             rt.Clear(Some(&color(grid.default_bg)));
             let cw = self.cell_w;
             let ch = self.cell_h;
+            let lines = LineMetrics::new(self.font.pt * self.dpi / 72.0, ch, self.baseline);
 
             // タブバー (グリッドの上、tabbar.h px)
             self.paint_tabbar(&rt, &brush, grid, w as f32, tabbar);
@@ -517,10 +592,14 @@ impl Renderer {
                             }
                         }
                     }
-                    if attr.underline || attr.undercurl {
-                        brush.SetColor(&color(if attr.undercurl { sp } else { fg }));
-                        let uy = y + ch - 1.5;
-                        rt.FillRectangle(&D2D_RECT_F { left: x0, top: uy, right: x1, bottom: uy + 1.0 }, &brush);
+                    if let Some(kind) = attr.underline {
+                        brush.SetColor(&color(sp));
+                        if kind == Underline::Curl {
+                            let _ = self.draw_curl(&rt, &brush, &lines, x0, y, c - start);
+                        }
+                        for (left, top, right, bottom) in lines.rects(kind, x0, x1) {
+                            rt.FillRectangle(&D2D_RECT_F { left, top: y + top, right, bottom: y + bottom }, &brush);
+                        }
                     }
                     if attr.strikethrough {
                         brush.SetColor(&color(fg));
@@ -823,6 +902,62 @@ pub fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
         ((x + (y - x) * t).round() as u32).min(255)
     };
     Rgb((ch(16) << 16) | (ch(8) << 8) | ch(0))
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    const KINDS: [Underline; 4] = [Underline::Line, Underline::Double, Underline::Dotted, Underline::Dashed];
+
+    /// 文字の大きさ (px) と、行の高さ・ベースラインの組。ベースラインの下が狭いフォントや行間も含める
+    fn cases() -> Vec<LineMetrics> {
+        let mut v = Vec::new();
+        for px in [8.0f32, 11.0, 16.0, 20.0, 24.0, 32.0, 48.0, 96.0] {
+            for below in [0.08f32, 0.2, 0.35] {
+                for ls in [0.0, 1.0, 10.0] {
+                    let base = (px * 0.85).ceil();
+                    v.push(LineMetrics::new(px, base + (px * below).ceil() + ls, base));
+                }
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn lines_stay_inside_the_row() {
+        for m in cases() {
+            for k in KINDS {
+                for (l, t, r, b) in m.rects(k, 30.0, 80.0) {
+                    assert!(l >= 30.0 && r <= 80.0 && t >= 0.0 && b <= m.ch && b - t == m.t, "{k:?} {l} {t} {r} {b}");
+                    // 画素の境目に合っていて、にじまない
+                    assert!([l, t, r, b].iter().all(|v| v.fract() == 0.0), "{k:?}");
+                }
+            }
+            let (top, bottom) = m.curl();
+            assert!(top - m.t / 2.0 >= 0.0 && bottom + m.t / 2.0 <= m.ch);
+            assert!(bottom - top >= 2.0, "波と分かる高さ");
+        }
+    }
+
+    #[test]
+    fn split_runs_look_the_same_as_one_run() {
+        // 塗られる画素の列 (x, 上端) を、1 本で引いたときと桁ごとに分けて引いたときで比べる
+        let px = |rs: Vec<(f32, f32, f32, f32)>| {
+            let mut v: Vec<(i32, i32)> = rs.iter().flat_map(|r| (r.0 as i32..r.2 as i32).map(|x| (x, r.1 as i32))).collect();
+            v.sort();
+            v
+        };
+        for m in cases() {
+            for k in KINDS {
+                for cw in [5, 8, 9, 13] {
+                    let whole = px(m.rects(k, 0.0, (cw * 7) as f32));
+                    let split = px((0..7).flat_map(|i| m.rects(k, (cw * i) as f32, (cw * (i + 1)) as f32)).collect());
+                    assert_eq!(whole, split, "{k:?} {cw}");
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

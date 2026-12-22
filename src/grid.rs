@@ -7,6 +7,16 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rgb(pub u32);
 
+/// 文字の下に引く線の種類
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Underline {
+    Line,
+    Curl,
+    Double,
+    Dotted,
+    Dashed,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct HlAttr {
     pub fg: Option<Rgb>,
@@ -15,8 +25,7 @@ pub struct HlAttr {
     pub reverse: bool,
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
-    pub undercurl: bool,
+    pub underline: Option<Underline>,
     pub strikethrough: bool,
 }
 
@@ -161,8 +170,15 @@ impl Grid {
                             h.reverse = b("reverse");
                             h.bold = b("bold");
                             h.italic = b("italic");
-                            h.underline = b("underline");
-                            h.undercurl = b("undercurl") || b("underdouble") || b("underdotted") || b("underdashed");
+                            h.underline = [
+                                ("undercurl", Underline::Curl),
+                                ("underdouble", Underline::Double),
+                                ("underdotted", Underline::Dotted),
+                                ("underdashed", Underline::Dashed),
+                                ("underline", Underline::Line),
+                            ]
+                            .into_iter()
+                            .find_map(|(k, u)| b(k).then_some(u));
                             h.strikethrough = b("strikethrough");
                         }
                         self.hl.insert(id, h);
@@ -301,15 +317,15 @@ impl Grid {
         self.hl.get(&id).cloned().unwrap_or_default()
     }
 
-    /// 実際の描画色 (fg, bg, sp, 属性) を返す。
+    /// 実際の描画色 (fg, bg, sp, 属性) を返す。sp は指定がなければ文字の色 (反転後)。
     pub fn colors(&self, id: u64) -> (Rgb, Rgb, Rgb, HlAttr) {
         let a = self.attr(id);
         let mut fg = a.fg.unwrap_or(self.default_fg);
         let mut bg = a.bg.unwrap_or(self.default_bg);
-        let sp = a.sp.unwrap_or(fg);
         if a.reverse {
             std::mem::swap(&mut fg, &mut bg);
         }
+        let sp = a.sp.unwrap_or(fg);
         (fg, bg, sp, a)
     }
 
@@ -378,6 +394,38 @@ mod tests {
         assert!(!leaves_input_mode("normal", "insert"));
         assert!(!leaves_input_mode("", "normal"));
         assert!(!leaves_input_mode("insert", ""));
+    }
+
+    #[test]
+    fn underline_kinds_and_their_color() {
+        let mut g = Grid::new();
+        let def = |id: u64, attrs: &[(&str, Value)]| {
+            let m = attrs.iter().map(|(k, v)| (Value::from(*k), v.clone())).collect();
+            ev("hl_attr_define", vec![Value::from(id), Value::Map(m)])
+        };
+        let on = Value::from(true);
+        let kinds = [
+            ("underline", Underline::Line),
+            ("undercurl", Underline::Curl),
+            ("underdouble", Underline::Double),
+            ("underdotted", Underline::Dotted),
+            ("underdashed", Underline::Dashed),
+        ];
+        for (i, (name, kind)) in kinds.into_iter().enumerate() {
+            let id = i as u64 + 1;
+            g.apply_redraw(&[def(id, &[(name, on.clone()), ("foreground", Value::from(0x112233)), ("special", Value::from(0xff0000))])]);
+            let (fg, _, sp, a) = g.colors(id);
+            assert_eq!((a.underline, fg, sp), (Some(kind), Rgb(0x112233), Rgb(0xff0000)), "{name}");
+        }
+        // 色の指定がなければ文字の色。反転していれば反転後の文字の色 (背景に紛れない)
+        g.apply_redraw(&[
+            def(10, &[("underline", on.clone()), ("foreground", Value::from(1)), ("background", Value::from(2))]),
+            def(11, &[("underline", on.clone()), ("reverse", on.clone()), ("foreground", Value::from(1)), ("background", Value::from(2))]),
+            def(12, &[("bold", on)]),
+        ]);
+        assert_eq!(g.colors(10).2, Rgb(1));
+        assert_eq!(g.colors(11).2, Rgb(2));
+        assert_eq!(g.colors(12).3.underline, None);
     }
 
     #[test]
