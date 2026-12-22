@@ -97,6 +97,8 @@ pub struct Grid {
     pub busy: bool,
     /// 点滅で消えているあいだ
     pub cursor_hidden: bool,
+    /// 'mousehide': 文字を打っているあいだ、マウスのポインターを隠す
+    pub mousehide: bool,
     /// nvim がベルを鳴らした (true なら 'visualbell' の、画面を光らせるベル)。受け取った側が None に戻す
     pub bell: Option<bool>,
     /// 'visualbell' で画面を光らせているあいだ
@@ -144,6 +146,7 @@ impl Default for Grid {
             mode_name: String::new(),
             busy: false,
             cursor_hidden: false,
+            mousehide: false,
             bell: None,
             flash: false,
             title: None,
@@ -333,6 +336,8 @@ impl Grid {
                             self.guifontwide = a[1].as_str().unwrap_or("").to_string();
                         } else if a[0].as_str() == Some("linespace") {
                             self.linespace = a[1].as_i64().unwrap_or(0);
+                        } else if a[0].as_str() == Some("mousehide") {
+                            self.mousehide = a[1].as_bool().unwrap_or(false);
                         }
                     }
                     "tabline_update" => {
@@ -463,6 +468,16 @@ mod tests {
 
     fn ev(name: &str, args: Vec<Value>) -> Value {
         Value::Array(vec![Value::from(name), Value::Array(args)])
+    }
+
+    #[test]
+    fn mousehide_follows_the_option() {
+        let mut g = Grid::new();
+        assert!(!g.mousehide);
+        g.apply_redraw(&[ev("option_set", vec![Value::from("mousehide"), Value::from(true)])]);
+        assert!(g.mousehide);
+        g.apply_redraw(&[ev("option_set", vec![Value::from("mousehide"), Value::from(false)])]);
+        assert!(!g.mousehide);
     }
 
     #[test]

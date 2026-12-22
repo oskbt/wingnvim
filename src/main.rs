@@ -251,6 +251,10 @@ struct App {
     /// 終了を指示して窓を隠した時刻 (nvim の終了は裏で待つ)
     hide_since: Option<std::time::Instant>,
     last_mouse_cell: (i64, i64),
+    /// 'mousehide' でポインターを隠しているあいだ。マウスを動かすと戻す
+    pointer_hidden: bool,
+    /// ポインターを隠したときの位置 (動いていない WM_MOUSEMOVE では戻さない)
+    pointer_at: (i32, i32),
     attached: bool,
     client: (u32, u32),
     /// 事前起動の待機ウィンドウ (まだ表示されていない)
@@ -819,6 +823,8 @@ fn main() {
                 cellw_key: None,
                 hide_since: None,
                 last_mouse_cell: (-1, -1),
+                pointer_hidden: false,
+                pointer_at: (0, 0),
                 attached: false,
                 client: (0, 0),
                 standby: standby_mode,
@@ -3238,6 +3244,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let copied = with_app(|a| {
                 let vk = VIRTUAL_KEY(wparam.0 as u16);
+                if a.grid.mousehide && !a.pointer_hidden && hides_pointer(vk) {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    a.pointer_at = (pt.x, pt.y);
+                    a.pointer_hidden = true;
+                    // ポインターがこの窓の上にあれば、すぐ消す。あとは WM_SETCURSOR で消したままにする
+                    if WindowFromPoint(pt) == hwnd {
+                        SetCursor(None);
+                    }
+                }
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 if a.sel.is_some() && ctrl && vk == VIRTUAL_KEY(b'C' as u16) {
                     let text = a.sel_text();
@@ -3490,6 +3506,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let x = (lparam.0 & 0xffff) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
             with_app(|a| {
+                if a.pointer_hidden {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    if (pt.x, pt.y) != a.pointer_at {
+                        a.pointer_hidden = false;
+                    }
+                }
                 if let Some((s0, _, true)) = a.sel {
                     let end = a.cell_at(x, y);
                     if a.sel.map(|(_, e, _)| e) != Some(end) {
@@ -3677,6 +3700,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_SETCURSOR => {
             let hit = (lparam.0 & 0xffff) as u32;
             if hit == HTCLIENT as u32 {
+                if with_app(|a| a.pointer_hidden).unwrap_or(false) {
+                    SetCursor(None);
+                    return LRESULT(1);
+                }
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let _ = ScreenToClient(hwnd, &mut pt);
@@ -3889,6 +3916,11 @@ pub fn log(s: &str) {
     }
 }
 
+/// 'mousehide' でポインターを隠すきっかけになるキーか。修飾キーだけを押しても隠さない
+fn hides_pointer(vk: VIRTUAL_KEY) -> bool {
+    !matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LSHIFT | VK_RSHIFT | VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN | VK_CAPITAL | VK_NUMLOCK | VK_SCROLL)
+}
+
 /// WM_XBUTTONDOWN / WM_XBUTTONUP の wparam (上位ワードが 1 なら手前、2 なら奥のボタン) から、nvim でのボタン名
 fn x_button(wparam: usize) -> &'static str {
     if (wparam >> 16) & 0xffff == 2 { "x2" } else { "x1" }
@@ -3897,6 +3929,16 @@ fn x_button(wparam: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modifier_keys_alone_do_not_hide_the_pointer() {
+        assert!(hides_pointer(VIRTUAL_KEY(b'A' as u16)));
+        assert!(hides_pointer(VK_RETURN));
+        assert!(hides_pointer(VK_F5));
+        for vk in [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_CAPITAL] {
+            assert!(!hides_pointer(vk));
+        }
+    }
 
     #[test]
     fn side_buttons_have_their_own_names() {
