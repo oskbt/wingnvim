@@ -807,6 +807,14 @@ impl Renderer {
                 }
             }
 
+            // 'visualbell': 画面全体に前景色を薄く重ねて光らせる
+            if grid.flash {
+                let mut col = color(grid.default_fg);
+                col.a = 0.3;
+                brush.SetColor(&col);
+                rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: w as f32, bottom: h as f32 }, &brush);
+            }
+
             // カーソル
             let (crow, ccol) = grid.cursor;
             if !grid.busy && !grid.cursor_hidden && crow < grid.rows && ccol < grid.cols && preedit.is_empty() {

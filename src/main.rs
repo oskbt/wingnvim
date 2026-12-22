@@ -66,6 +66,9 @@ const TIP_TIMER: usize = 1;
 const WATCH_TIMER: usize = 2;
 /// カーソルの点滅
 const BLINK_TIMER: usize = 4;
+/// 'visualbell' で画面を光らせておく時間
+const FLASH_TIMER: usize = 5;
+const FLASH_MS: u32 = 100;
 /// nvim が応答しているかの見張り (1 秒ごと)。閉じる途中と、ログを取っているときだけ動かす
 const HEALTH_TIMER: usize = 3;
 /// 窓を隠して終了を待つ上限。超えたら nvim を止める
@@ -2784,6 +2787,19 @@ impl App {
                         need_paint = true;
                     }
                     self.blink_sync();
+                    match self.grid.bell.take() {
+                        Some(false) => unsafe {
+                            let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_OK);
+                        },
+                        Some(true) => {
+                            self.grid.flash = true;
+                            unsafe {
+                                SetTimer(self.hwnd, FLASH_TIMER, FLASH_MS, None);
+                            }
+                            need_paint = true;
+                        }
+                        None => {}
+                    }
                     match self.grid.relink.take() {
                         // いまの nvim が終わる (接続が閉じる) のを待ってから繋ぐ。終わらなければ何も変わらない
                         Some(grid::Relink::Restart { addr, config }) => {
@@ -3607,6 +3623,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_TIMER => {
+            if wparam.0 == FLASH_TIMER {
+                let _ = KillTimer(hwnd, FLASH_TIMER);
+                with_app(|a| {
+                    a.grid.flash = false;
+                    a.redraw();
+                });
+                return LRESULT(0);
+            }
             if wparam.0 == BLINK_TIMER {
                 with_app(|a| a.blink_tick());
                 return LRESULT(0);

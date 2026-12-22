@@ -97,6 +97,10 @@ pub struct Grid {
     pub busy: bool,
     /// 点滅で消えているあいだ
     pub cursor_hidden: bool,
+    /// nvim がベルを鳴らした (true なら 'visualbell' の、画面を光らせるベル)。受け取った側が None に戻す
+    pub bell: Option<bool>,
+    /// 'visualbell' で画面を光らせているあいだ
+    pub flash: bool,
     pub title: Option<String>,
     /// ext_tabline: (タブページハンドル, 名前)。ハンドルは msgpack EXT なので Value のまま保持する
     pub tabs: Vec<(Value, String)>,
@@ -140,6 +144,8 @@ impl Default for Grid {
             mode_name: String::new(),
             busy: false,
             cursor_hidden: false,
+            bell: None,
+            flash: false,
             title: None,
             guifont: None,
             guifontwide: String::new(),
@@ -362,6 +368,8 @@ impl Grid {
                             self.relink = Some(Relink::Connect { addr: addr.to_string() });
                         }
                     }
+                    "bell" => self.bell = Some(false),
+                    "visual_bell" => self.bell = Some(true),
                     "flush" => flushed = true,
                     _ => {}
                 }
@@ -455,6 +463,17 @@ mod tests {
 
     fn ev(name: &str, args: Vec<Value>) -> Value {
         Value::Array(vec![Value::from(name), Value::Array(args)])
+    }
+
+    #[test]
+    fn bells_are_told_apart() {
+        let mut g = Grid::new();
+        g.apply_redraw(&[ev("bell", vec![])]);
+        assert_eq!(g.bell.take(), Some(false));
+        g.apply_redraw(&[ev("visual_bell", vec![])]);
+        assert_eq!(g.bell.take(), Some(true));
+        g.apply_redraw(&[ev("flush", vec![])]);
+        assert_eq!(g.bell, None);
     }
 
     #[test]
