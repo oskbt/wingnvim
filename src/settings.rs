@@ -36,6 +36,8 @@ pub struct Item {
 
 pub const PAGES: [&str; 5] = ["フォント", "ウィンドウ", "入力", "ファイル", "情報"];
 const INFO_PAGE: usize = 4;
+/// 1 ページに並べられる項目の数 (窓の高さを決める)
+const ROWS: i32 = 7;
 const REPO_URL: &str = "https://github.com/oskbt/wingnvim";
 const AUTHOR_URL: &str = "https://github.com/oskbt";
 
@@ -49,6 +51,7 @@ pub const ITEMS: &[Item] = &[
     item(0, "font", "size", "サイズ", Kind::Number, "12", "文字の大きさ (ポイント)"),
     item(0, "font", "wide", "全角文字のフォント", Kind::Font, "", "全角文字だけ別のフォントにします (guifontwide)。空なら上のフォントと同じ"),
     item(0, "font", "linespace", "行間", Kind::Number, "0", "行の間に足す px (0〜100)"),
+    item(0, "font", "ligatures", "合字を描く", Kind::Check, "true", "フォントが持つ合字 (=> != -> など) を 1 つの字形で描きます。切ると 1 文字ずつの形になります"),
     item(0, "font", "wide_glyphs", "幅の広い字形", Kind::Choice(&[("fit", "fit: 1 桁に収めて描く"), ("double", "double: nvim に 2 桁と教える")]), "fit",
         "字形が全角幅なのに nvim が 1 桁と数える文字 (⚀ など) の扱い。double はカーソルも 2 桁ぶん動きますが、:term の中とは桁がずれます"),
     item(0, "font", "keep_narrow", "1 桁のままにする文字", Kind::Text, "", "double でも 1 桁のままにする文字。改行マークなど listchars に使う記号を並べます (例: ↵)"),
@@ -287,7 +290,7 @@ unsafe fn build(hwnd: HWND, scale: f32, font: HFONT) {
         let b = make(hwnd, w!("BUTTON"), "詳しい情報を新しい窓に出す (読み込んだスクリプト・マッピングの一覧)", tab, Default::default(), (s(190), s(y), s(410), s(28)), ID_LINK + 2, font);
         ui.pages[INFO_PAGE].push(b);
     }
-    let by = 56 + 6 * 68 + 8;
+    let by = 56 + ROWS * 68 + 8;
     make(hwnd, w!("BUTTON"), "設定ファイルを開く", tab | WS_GROUP.0, Default::default(), (s(16), s(by), s(150), s(28)), ID_OPEN_INI, font);
     make(hwnd, w!("BUTTON"), "OK", 0x1 | tab, Default::default(), (s(330), s(by), s(86), s(28)), ID_OK, font);
     make(hwnd, w!("BUTTON"), "キャンセル", tab, Default::default(), (s(422), s(by), s(86), s(28)), ID_CANCEL, font);
@@ -497,7 +500,7 @@ pub fn run() {
         let _ = windows::Win32::UI::HiDpi::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS.0, ncm.cbSize, Some(&mut ncm as *mut _ as *mut _), 0, dpi);
         let font = CreateFontIndirectW(&ncm.lfMessageFont);
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let mut rc = RECT { left: 0, top: 0, right: (616.0 * scale) as i32, bottom: ((56 + 6 * 68 + 8 + 28 + 14) as f32 * scale) as i32 };
+        let mut rc = RECT { left: 0, top: 0, right: (616.0 * scale) as i32, bottom: ((56 + ROWS * 68 + 8 + 28 + 14) as f32 * scale) as i32 };
         let _ = AdjustWindowRectEx(&mut rc, style, false, WS_EX_CONTROLPARENT);
         let title = HSTRING::from(format!("wingnvim の設定 - {}", config::path().display()));
         let Ok(hwnd) =
@@ -540,7 +543,7 @@ mod tests {
         }
         // 1 ページに収まる数
         for p in 0..PAGES.len() {
-            assert!(ITEMS.iter().filter(|it| it.page == p).count() <= 6);
+            assert!(ITEMS.iter().filter(|it| it.page == p).count() <= ROWS as usize);
         }
     }
 

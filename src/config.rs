@@ -15,6 +15,8 @@ pub struct Config {
     pub wide: Option<String>,
     /// [font] linespace: 行の間に足す px (linespace)
     pub linespace: f32,
+    /// [font] ligatures: フォントの合字 (=> != など) を描く。既定 true
+    pub ligatures: bool,
     /// [font] wide_glyphs = double: 字形が全角幅なのに nvim が 1 桁と数える文字を、nvim に 2 桁と教える
     pub wide_double: bool,
     /// [font] keep_narrow: wide_glyphs = double でも 1 桁のままにする文字 (listchars に使う記号など)
@@ -52,6 +54,7 @@ impl Default for Config {
             size: None,
             wide: None,
             linespace: 0.0,
+            ligatures: true,
             wide_double: false,
             keep_narrow: String::new(),
             columns: None,
@@ -124,6 +127,7 @@ impl Config {
                     c.keep_narrow = v.to_string();
                     true
                 }
+                ("font", "ligatures") => parse_bool(v).map(|b| c.ligatures = b).is_some(),
                 ("font", "linespace") => v.parse::<f32>().ok().filter(|s| (0.0..=100.0).contains(s)).map(|s| c.linespace = s).is_some(),
                 ("window", "columns") => v.parse::<u32>().ok().filter(|n| *n >= 10).map(|n| c.columns = Some(n)).is_some(),
                 ("window", "lines") => v.parse::<u32>().ok().filter(|n| *n >= 3).map(|n| c.lines = Some(n)).is_some(),
@@ -431,6 +435,9 @@ mod tests {
         let (c, w) = Config::parse(&default_text());
         assert!(w.is_empty(), "{w:?}");
         assert!(!c.wide_double, "既定は fit");
+        assert!(c.ligatures, "合字は既定で描く");
+        let (c, w) = Config::parse("[font]\nligatures = off\n");
+        assert!(!c.ligatures && w.is_empty());
     }
 
     #[test]

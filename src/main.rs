@@ -776,6 +776,7 @@ fn main() {
             let _ = renderer.set_font(spec, dpi);
         }
         let _ = renderer.set_linespace(cfg.linespace);
+        renderer.ligatures = cfg.ligatures;
         renderer.set_wide_font(cfg.wide.as_deref().and_then(|w| pick_font(&renderer, w)));
         APP.with(|a| {
             *a.borrow_mut() = Some(App {
@@ -2233,6 +2234,10 @@ impl App {
         }
         if new.linespace != self.cfg.linespace {
             set("linespace", Value::from(new.linespace as i64));
+        }
+        if new.ligatures != self.renderer.ligatures {
+            self.renderer.ligatures = new.ligatures;
+            self.redraw();
         }
         self.cfg = new;
         if source_vimrc {

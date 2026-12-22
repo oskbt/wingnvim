@@ -100,6 +100,7 @@ name = Cascadia Code, Consolas   ; comma-separated candidates, the first install
 size = 12
 wide = BIZ UDGothic              ; font for double-width characters (guifontwide)
 linespace = 0                    ; extra pixels between lines
+ligatures = true                 ; draw the font's ligatures (=> != ...); false draws each character on its own
 
 [window]
 columns = 120                    ; initial size in characters; without it, the size the window last closed at

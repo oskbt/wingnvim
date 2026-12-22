@@ -98,6 +98,7 @@ name = Myrica M        ; カンマ区切りで候補を並べられる (最初�
 size = 12
 wide = BIZ UDゴシック   ; 全角文字のフォント (guifontwide)
 linespace = 0          ; 行の間に足す px
+ligatures = true       ; フォントの合字 (=> != など) を描く。false で 1 文字ずつの形
 
 [window]
 columns = 120          ; 起動時の大きさ (文字数)。書かなければ前回閉じたときの大きさ

@@ -158,6 +158,8 @@ pub struct Renderer {
     formats: [IDWriteTextFormat; 4], // normal, bold, italic, bold+italic
     /// タブ番号用の小さいフォント (本文の 0.65 倍)
     small: IDWriteTextFormat,
+    /// フォントの合字 (=> など) を描くか
+    pub ligatures: bool,
     pub cell_w: f32,
     pub cell_h: f32,
     pub baseline: f32,
@@ -329,7 +331,7 @@ impl Renderer {
             }
             let (formats, cell_w, cell_h, baseline) = Self::make_formats(&dw, &font, dpi, 0.0, None)?;
             let small = Self::make_small(&dw, &font, dpi)?;
-            Ok(Renderer { fallback: None, fallback_job: None, d2d, dw, rt: None, brush: None, formats, small, cell_w, cell_h, baseline, font, dpi, linespace: 0.0, wide: None, narrow: Default::default(), narrow_fonts: Vec::new(), wide_name: None })
+            Ok(Renderer { ligatures: true, fallback: None, fallback_job: None, d2d, dw, rt: None, brush: None, formats, small, cell_w, cell_h, baseline, font, dpi, linespace: 0.0, wide: None, narrow: Default::default(), narrow_fonts: Vec::new(), wide_name: None })
         }
     }
 
@@ -601,6 +603,17 @@ impl Renderer {
         }
     }
 
+    /// 合字にする機能 (liga・clig・calt・dlig) を、このレイアウトでは切る
+    fn no_ligatures(&self, layout: &IDWriteTextLayout, len: u32) {
+        unsafe {
+            let Ok(t) = self.dw.CreateTypography() else { return };
+            for tag in [DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, DWRITE_FONT_FEATURE_TAG_DISCRETIONARY_LIGATURES] {
+                let _ = t.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: tag, parameter: 0 });
+            }
+            let _ = layout.SetTypography(&t, DWRITE_TEXT_RANGE { startPosition: 0, length: len });
+        }
+    }
+
     fn ensure_rt(&mut self, hwnd: HWND, w: u32, h: u32) -> windows::core::Result<()> {
         unsafe {
             if self.rt.is_none() {
@@ -718,6 +731,9 @@ impl Renderer {
                         let wide: Vec<u16> = text.encode_utf16().collect();
                         if let Ok(layout) = self.dw.CreateTextLayout(&wide, &self.formats[fi], x1 - x0 + cw, ch) {
                             self.apply_wide(&layout, row, start, c);
+                            if !self.ligatures {
+                                self.no_ligatures(&layout, wide.len() as u32);
+                            }
                             brush.SetColor(&color(fg));
                             // 太字・斜体はフォントによって字幅が通常と違い、1 本で描くと右へずれて
                             // 最後の文字が切れる。実測幅がセル幅×文字数と合わないときは 1 セルずつ置く
