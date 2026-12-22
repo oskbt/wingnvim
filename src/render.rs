@@ -551,9 +551,10 @@ impl Renderer {
         for i in start..end {
             let t = &row[i].text;
             let n = t.encode_utf16().count() as u32;
-            if n > 1 && (t.contains('\u{FE0F}') || t.contains('\u{20E3}')) {
-                // 絵文字として描く指定のある組み合わせ (1️⃣ など)。先頭がふつうの文字だと本文のフォントで
-                // 描かれて枠だけになるので、絵文字フォントを指定する
+            if n > 1 && t.contains(|c| matches!(c, '\u{FE0F}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}')) {
+                // 絵文字として描く指定のある組み合わせ (1️⃣ など) と、肌の色を付けた組み合わせ (☝🏽 など)。
+                // 先頭がふつうの文字だと本文のフォントで描かれて、枠だけになったり、手と色の四角に
+                // 分かれたりするので、絵文字フォントを指定する
                 let _ = layout.SetFontFamilyName(windows::core::w!("Segoe UI Emoji"), DWRITE_TEXT_RANGE { startPosition: off, length: n });
             } else if let Some(k) = (!(i + 1 < row.len() && row[i + 1].text.is_empty()))
                 .then(|| t.chars().next().and_then(|c| self.narrow.get(&(c as u32))))
