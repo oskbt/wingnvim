@@ -3395,6 +3395,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             LRESULT(0)
         }
+        // マウスの横のボタン (戻る・進む)。nvim には <X1Mouse> <X2Mouse> として届く
+        WM_XBUTTONDOWN | WM_XBUTTONUP => {
+            let x = (lparam.0 & 0xffff) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+            with_app(|a| {
+                if (y as f32) < a.tab_h() {
+                    return;
+                }
+                let (row, col) = a.cell_at(x, y);
+                let action = if msg == WM_XBUTTONDOWN { "press" } else { "release" };
+                a.rpc.input_mouse(x_button(wparam.0), action, &App::mods(), row, col);
+            });
+            // この 2 つは、処理したら TRUE を返す決まり
+            LRESULT(1)
+        }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
             let x = (lparam.0 & 0xffff) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
@@ -3850,9 +3865,22 @@ pub fn log(s: &str) {
     }
 }
 
+/// WM_XBUTTONDOWN / WM_XBUTTONUP の wparam (上位ワードが 1 なら手前、2 なら奥のボタン) から、nvim でのボタン名
+fn x_button(wparam: usize) -> &'static str {
+    if (wparam >> 16) & 0xffff == 2 { "x2" } else { "x1" }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_buttons_have_their_own_names() {
+        assert_eq!(x_button(0x0001_0000), "x1");
+        assert_eq!(x_button(0x0002_0000), "x2");
+        // 下位ワードは、押されている修飾キーとほかのボタン
+        assert_eq!(x_button(0x0002_0028), "x2");
+    }
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
