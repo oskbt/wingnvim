@@ -179,6 +179,16 @@ pub struct Renderer {
     fallback_job: Option<std::sync::mpsc::Receiver<usize>>,
 }
 
+/// もともと見えない文字 (幅のない空白、書字方向の指定、字形の選択など)。描かれなくて正しい
+fn meant_invisible(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(c as u32,
+            0xAD | 0x34F | 0x61C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E
+            | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8
+            | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+}
+
 /// 代替フォントを当てない範囲。英数字と、フォントごとに意味の違う私用領域 (アイコンなど)
 const NO_FALLBACK: [(u32, u32); 3] = [(0, 0x7F), (0xE000, 0xF8FF), (0xF0000, 0x10FFFF)];
 
@@ -367,6 +377,25 @@ impl Renderer {
             self.fallback = Some(unsafe { IDWriteFontFallback::from_raw(p as *mut _) });
             let _ = self.set_font(self.font.clone(), self.dpi);
         }
+    }
+
+    /// どのフォントにもない文字のうち、DirectWrite が代わりの記号 (□) も出さず、幅 0 で何も描かないもの
+    /// (新しい規格で足された文字など) に、ほかの文字と同じ □ を出す。そういう文字でなければ None。
+    /// l は text を幅 max で並べたレイアウト、gw はその幅
+    unsafe fn tofu_for(&self, text: &str, l: &IDWriteTextLayout, gw: f32, max: f32, fi: usize) -> Option<(IDWriteTextLayout, f32)> {
+        let first = text.chars().next()?;
+        if gw >= 0.5 || meant_invisible(first) {
+            return None;
+        }
+        let o = l.GetOverhangMetrics().ok()?;
+        if max + o.right > -o.left + 0.01 {
+            return None; // 何か描かれる (単独の結合文字など)
+        }
+        // 割り当てのない番号を描かせると、本文のフォントの □ になる
+        let tofu = self.dw.CreateTextLayout(&[0x378], &self.formats[fi], max, self.cell_h).ok()?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        tofu.GetMetrics(&mut m).ok()?;
+        Some((tofu, m.widthIncludingTrailingWhitespace))
     }
 
     pub fn font_exists(&self, name: &str) -> bool {
@@ -712,6 +741,7 @@ impl Renderer {
                                             let _ = l.GetMetrics(&mut gm);
                                             let avail = cw * span;
                                             let gw = gm.widthIncludingTrailingWhitespace;
+                                            let (l, gw) = self.tofu_for(&cell.text, &l, gw, cw * (span + 8.0), fi).unwrap_or((l, gw));
                                             let x = i as f32 * cw;
                                             // 後ろに続く空白のぶんまでは、はみ出してよい
                                             let joins = joins_cells(&cell.text);
@@ -1128,6 +1158,30 @@ mod fallback_tests {
         assert_eq!(uncovered(&[(20, 21), (40, 41)], &have), [(21, 21), (41, 41)]);
         assert_eq!(uncovered(&[(0, u32::MAX)], &[(0, u32::MAX)]), []);
         assert_eq!(uncovered(&[(3, 4)], &[]), [(3, 4)]);
+    }
+
+    #[test]
+    fn nothing_drawn_becomes_tofu() {
+        let r = Renderer::new(FontSpec { name: "Consolas".into(), pt: 12.0 }, 96.0).unwrap();
+        let tofu = |s: &str| unsafe {
+            let w: Vec<u16> = s.encode_utf16().collect();
+            let l = r.dw.CreateTextLayout(&w, &r.formats[0], 500.0, r.cell_h).unwrap();
+            let mut m = DWRITE_TEXT_METRICS::default();
+            l.GetMetrics(&mut m).unwrap();
+            r.tofu_for(s, &l, m.widthIncludingTrailingWhitespace, 500.0, 0).map(|t| t.1)
+        };
+        // 見える文字、もともと見えない文字、単独の結合文字は、そのまま
+        for s in ["a", "あ", "\u{200B}", "\u{FEFF}", "\u{3000}", "\u{301}"] {
+            assert!(tofu(s).is_none(), "{s:?}");
+        }
+        // 割り当てのない番号は、DirectWrite が □ を出すのでそのまま
+        assert!(tofu("\u{378}").is_none());
+        // 幅 0 で何も描かれない文字があれば、□ の幅を持つ
+        for s in ["\u{18B00}", "\u{13460}", "\u{1B4E}"] {
+            if let Some(w) = tofu(s) {
+                assert!(w > 1.0, "{s:?}");
+            }
+        }
     }
 
     #[test]
