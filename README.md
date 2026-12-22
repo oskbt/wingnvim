@@ -64,6 +64,10 @@ Details are in [Neovim's install guide](https://github.com/neovim/neovim/blob/ma
 
 The default font is Myrica M 12pt (a Japanese programming font); if it is not installed the GUI falls back to Consolas, Courier New, then MS Gothic. Change it in the settings file or with `:set guifont=Cascadia\ Code:h11`.
 
+Characters the font does not have are drawn with the fallback font Windows picks. When Windows finds none, any installed font that has the character is used. Private Use Area characters (U+E000 to U+F8FF and so on, the code points each font fills with its own pictures, such as Nerd Fonts icons) mean something else in another font, so they are not looked up: only the `guifont` and `guifontwide` fonts draw them.
+
+Flag emoji (🇯🇵 and so on) show as two letters, because the Windows emoji font has no flag pictures. Install a color emoji font that has them, such as [Twemoji Mozilla](https://github.com/mozilla/twemoji-colr/releases), and country flags and subdivision flags (🏴󠁧󠁢󠁥󠁮󠁧󠁿 and so on) are drawn with it. No setting is needed. Restart wingnvim after installing the font (quit it first if it is waiting in the tray).
+
 ## Usage
 
 ```
