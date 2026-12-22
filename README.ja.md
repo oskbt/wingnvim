@@ -64,7 +64,9 @@ wingnvim に Neovim 本体は入っていません。先に [Neovim](https://git
 
 フォントにない文字は、Windows が選ぶ代わりのフォントで描きます。Windows が見つけられない文字も、入っているフォントのどれかにあれば、そのフォントで描きます。私用領域 (U+E000〜U+F8FF など。フォントごとに好きな絵を割り当てる番号で、Nerd Fonts のアイコンなどが使う) の文字は別のフォントでは意味が変わるので、探さずに `guifont` と `guifontwide` のフォントにあるものだけを描きます。
 
-国旗の絵文字 (🇯🇵 など) は、Windows の絵文字フォントに絵がないので、英字 2 文字になります。国旗の絵を持つ色つきの絵文字フォント ([Twemoji Mozilla](https://github.com/mozilla/twemoji-colr/releases) など) を入れると、国旗と地域の旗 (🏴󠁧󠁢󠁥󠁮󠁧󠁿 など) をそのフォントで描きます。設定は要りません。フォントを入れたあとは、wingnvim を起動し直してください (タスクトレイで待機しているときは、いったん終了します)。
+どのフォントにもない文字は □ になります。その文字を持つフォントを入れれば、設定なしで表示されます。たとえばエジプトのヒエログリフの追加分 (U+13460〜U+143FA) は、[UniHieroglyphica](https://github.com/thesaurus-linguae-aegyptiae/unihieroglyphica) (SIL Open Font License) を入れると表示されます。
+
+国旗の絵文字 (🇯🇵 など) は、Windows の絵文字フォントに絵がないので、英字 2 文字になります。国旗の絵を持つ色つきの絵文字フォント ([Twemoji Mozilla](https://github.com/mozilla/twemoji-colr/releases) など。コードは Apache License 2.0、絵は CC BY 4.0) を入れると、国旗と地域の旗 (🏴󠁧󠁢󠁥󠁮󠁧󠁿 など) をそのフォントで描きます。設定は要りません。フォントを入れたあとは、wingnvim を起動し直してください (タスクトレイで待機しているときは、いったん終了します)。
 
 ## 使い方
 

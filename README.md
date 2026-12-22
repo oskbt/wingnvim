@@ -66,7 +66,9 @@ The default font is Myrica M 12pt (a Japanese programming font); if it is not in
 
 Characters the font does not have are drawn with the fallback font Windows picks. When Windows finds none, any installed font that has the character is used. Private Use Area characters (U+E000 to U+F8FF and so on, the code points each font fills with its own pictures, such as Nerd Fonts icons) mean something else in another font, so they are not looked up: only the `guifont` and `guifontwide` fonts draw them.
 
-Flag emoji (🇯🇵 and so on) show as two letters, because the Windows emoji font has no flag pictures. Install a color emoji font that has them, such as [Twemoji Mozilla](https://github.com/mozilla/twemoji-colr/releases), and country flags and subdivision flags (🏴󠁧󠁢󠁥󠁮󠁧󠁿 and so on) are drawn with it. No setting is needed. Restart wingnvim after installing the font (quit it first if it is waiting in the tray).
+A character no font has is shown as □. Install a font that has it and it appears, with no setting. For example, the extended Egyptian hieroglyphs (U+13460 to U+143FA) appear once [UniHieroglyphica](https://github.com/thesaurus-linguae-aegyptiae/unihieroglyphica) (SIL Open Font License) is installed.
+
+Flag emoji (🇯🇵 and so on) show as two letters, because the Windows emoji font has no flag pictures. Install a color emoji font that has them, such as [Twemoji Mozilla](https://github.com/mozilla/twemoji-colr/releases) (code under Apache License 2.0, artwork under CC BY 4.0), and country flags and subdivision flags (🏴󠁧󠁢󠁥󠁮󠁧󠁿 and so on) are drawn with it. No setting is needed. Restart wingnvim after installing the font (quit it first if it is waiting in the tray).
 
 ## Usage
 
