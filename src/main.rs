@@ -64,6 +64,8 @@ const DEFAULT_PT: f32 = 12.0;
 const TIP_TIMER: usize = 1;
 /// 待機ウィンドウ: 読み込んだスクリプトが変わっていないか調べる
 const WATCH_TIMER: usize = 2;
+/// カーソルの点滅
+const BLINK_TIMER: usize = 4;
 /// nvim が応答しているかの見張り (1 秒ごと)。閉じる途中と、ログを取っているときだけ動かす
 const HEALTH_TIMER: usize = 3;
 /// 窓を隠して終了を待つ上限。超えたら nvim を止める
@@ -197,6 +199,12 @@ struct App {
     hover_close: bool,
     /// タブのフルパスをポップアップ表示中か
     tip_shown: bool,
+    /// カーソルの点滅の段階
+    blink: grid::Blink,
+    /// 窓がキー入力を受けているか
+    focused: bool,
+    /// 点滅をやり直すかの見きわめ用: 前回のカーソルの位置・モード・点滅の時間
+    blink_key: ((usize, usize), usize, Option<(u64, u64, u64)>),
     mouse_down: Option<&'static str>,
     /// タブのドラッグ: (タブ index, 押した位置, 閾値を超えて動いたか)
     tab_drag: Option<(usize, POINT, bool)>,
@@ -781,6 +789,9 @@ fn main() {
                 hover_tab: None,
                 hover_close: false,
                 tip_shown: false,
+                blink: grid::Blink::Still,
+                focused: false,
+                blink_key: ((0, 0), 0, None),
                 mouse_down: None,
                 tab_drag: None,
                 tab_drag_at: None,
@@ -2546,6 +2557,50 @@ impl App {
     /// フォーカスが戻った: nvim には FocusGained のイベントだけ起こし、外で書き換えられたファイルは裏で調べる。
     /// nvim_ui_set_focus(true) は使わない (nvim が全バッファの更新確認を同期で行い、遅いディスクを待つあいだ
     /// 全体が止まるため。filecheck.rs を参照)
+    /// 今のモードの点滅の時間。窓が前面にないときは点滅しない
+    fn blink_times(&self) -> Option<(u64, u64, u64)> {
+        self.grid.current_mode().and_then(|m| m.blink).filter(|_| self.focused)
+    }
+
+    /// 点滅を最初からやり直す (カーソルはついた状態から)
+    fn blink_restart(&mut self) {
+        let times = self.blink_times();
+        self.blink_key = (self.grid.cursor, self.grid.mode_idx, times);
+        let (blink, ms) = grid::Blink::start(times);
+        self.blink_set(blink, ms);
+    }
+
+    /// カーソルが動いたか、モードが変わったときだけ、点滅をやり直す
+    fn blink_sync(&mut self) {
+        if self.blink_key != (self.grid.cursor, self.grid.mode_idx, self.blink_times()) {
+            self.blink_restart();
+        }
+    }
+
+    fn blink_tick(&mut self) {
+        let (blink, ms) = self.blink.next(self.blink_times());
+        self.blink_set(blink, ms);
+    }
+
+    fn blink_set(&mut self, blink: grid::Blink, ms: Option<u64>) {
+        self.blink = blink;
+        unsafe {
+            match ms {
+                Some(ms) => {
+                    SetTimer(self.hwnd, BLINK_TIMER, ms as u32, None);
+                }
+                None => {
+                    let _ = KillTimer(self.hwnd, BLINK_TIMER);
+                }
+            }
+        }
+        let hidden = blink == grid::Blink::Hidden;
+        if self.grid.cursor_hidden != hidden {
+            self.grid.cursor_hidden = hidden;
+            self.redraw();
+        }
+    }
+
     fn focus_gained(&mut self) {
         if !self.attached {
             return;
@@ -2728,6 +2783,7 @@ impl App {
                     if self.grid.apply_redraw(&events) {
                         need_paint = true;
                     }
+                    self.blink_sync();
                     match self.grid.relink.take() {
                         // いまの nvim が終わる (接続が閉じる) のを待ってから繋ぐ。終わらなければ何も変わらない
                         Some(grid::Relink::Restart { addr, config }) => {
@@ -3536,6 +3592,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_TIMER => {
+            if wparam.0 == BLINK_TIMER {
+                with_app(|a| a.blink_tick());
+                return LRESULT(0);
+            }
             if wparam.0 == HEALTH_TIMER {
                 with_app(|a| a.health_tick());
                 return LRESULT(0);
@@ -3608,12 +3668,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_SETFOCUS => {
             log("focus gained");
-            with_app(|a| a.focus_gained());
+            with_app(|a| {
+                a.focused = true;
+                a.blink_restart();
+                a.focus_gained()
+            });
             LRESULT(0)
         }
         WM_KILLFOCUS => {
             log("focus lost");
-            with_app(|a| a.focus_lost());
+            with_app(|a| {
+                a.focused = false;
+                a.blink_restart();
+                a.focus_lost()
+            });
             LRESULT(0)
         }
         WM_COPYDATA => {

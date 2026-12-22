@@ -47,6 +47,39 @@ pub struct ModeInfo {
     pub cell_percentage: u64,
     pub attr_id: u64,
     pub name: String,
+    /// 点滅の時間 (ms): 動かしてから消え始めるまで・ついている時間・消えている時間。点滅しないなら None
+    pub blink: Option<(u64, u64, u64)>,
+}
+
+/// カーソルの点滅の段階
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Blink {
+    /// 点滅しない
+    #[default]
+    Still,
+    /// 動かした直後。まだ消えない
+    Wait,
+    Shown,
+    Hidden,
+}
+
+impl Blink {
+    /// 点滅を最初からやり直す。(段階, 次に切り替えるまでの ms)
+    pub fn start(times: Option<(u64, u64, u64)>) -> (Blink, Option<u64>) {
+        match times {
+            Some((wait, _, _)) => (Blink::Wait, Some(wait)),
+            None => (Blink::Still, None),
+        }
+    }
+
+    /// 時間が来たときの次の段階
+    pub fn next(self, times: Option<(u64, u64, u64)>) -> (Blink, Option<u64>) {
+        match (self, times) {
+            (Blink::Still, _) | (_, None) => (Blink::Still, None),
+            (Blink::Wait | Blink::Shown, Some((_, _, off))) => (Blink::Hidden, Some(off)),
+            (Blink::Hidden, Some((_, on, _))) => (Blink::Shown, Some(on)),
+        }
+    }
 }
 
 pub struct Grid {
@@ -62,6 +95,8 @@ pub struct Grid {
     pub mode_idx: usize,
     pub mode_name: String,
     pub busy: bool,
+    /// 点滅で消えているあいだ
+    pub cursor_hidden: bool,
     pub title: Option<String>,
     /// ext_tabline: (タブページハンドル, 名前)。ハンドルは msgpack EXT なので Value のまま保持する
     pub tabs: Vec<(Value, String)>,
@@ -104,6 +139,7 @@ impl Default for Grid {
             mode_idx: 0,
             mode_name: String::new(),
             busy: false,
+            cursor_hidden: false,
             title: None,
             guifont: None,
             guifontwide: String::new(),
@@ -265,6 +301,9 @@ impl Grid {
                                     mi.cell_percentage = map_get(m, "cell_percentage").and_then(|v| v.as_u64()).unwrap_or(100);
                                     mi.attr_id = map_get(m, "attr_id").and_then(|v| v.as_u64()).unwrap_or(0);
                                     mi.name = map_get(m, "name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    // 'guicursor' と同じく、どれか 1 つでも 0 なら点滅しない
+                                    let ms = |k: &str| map_get(m, k).and_then(|v| v.as_u64()).filter(|v| *v > 0);
+                                    mi.blink = ms("blinkwait").zip(ms("blinkon")).zip(ms("blinkoff")).map(|((w, on), off)| (w, on, off));
                                 }
                                 self.modes.push(mi);
                             }
@@ -416,6 +455,38 @@ mod tests {
 
     fn ev(name: &str, args: Vec<Value>) -> Value {
         Value::Array(vec![Value::from(name), Value::Array(args)])
+    }
+
+    #[test]
+    fn blink_goes_wait_hidden_shown() {
+        let t = Some((700, 400, 250));
+        assert_eq!(Blink::start(t), (Blink::Wait, Some(700)));
+        assert_eq!(Blink::Wait.next(t), (Blink::Hidden, Some(250)));
+        assert_eq!(Blink::Hidden.next(t), (Blink::Shown, Some(400)));
+        assert_eq!(Blink::Shown.next(t), (Blink::Hidden, Some(250)));
+        // 点滅しないモードに変わったら止まる
+        assert_eq!(Blink::start(None), (Blink::Still, None));
+        assert_eq!(Blink::Hidden.next(None), (Blink::Still, None));
+        assert_eq!(Blink::Still.next(t), (Blink::Still, None));
+    }
+
+    #[test]
+    fn blink_times_come_from_mode_info() {
+        let mode = |pairs: &[(&str, u64)]| Value::Map(pairs.iter().map(|(k, v)| (Value::from(*k), Value::from(*v))).collect());
+        let mut g = Grid::new();
+        g.apply_redraw(&[ev(
+            "mode_info_set",
+            vec![
+                Value::from(true),
+                Value::Array(vec![
+                    mode(&[("blinkwait", 700), ("blinkon", 400), ("blinkoff", 250)]),
+                    // どれか 1 つでも 0 なら点滅しない
+                    mode(&[("blinkwait", 700), ("blinkon", 0), ("blinkoff", 250)]),
+                    mode(&[]),
+                ]),
+            ],
+        )]);
+        assert_eq!(g.modes.iter().map(|m| m.blink).collect::<Vec<_>>(), [Some((700, 400, 250)), None, None]);
     }
 
     #[test]

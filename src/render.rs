@@ -809,7 +809,7 @@ impl Renderer {
 
             // カーソル
             let (crow, ccol) = grid.cursor;
-            if !grid.busy && crow < grid.rows && ccol < grid.cols && preedit.is_empty() {
+            if !grid.busy && !grid.cursor_hidden && crow < grid.rows && ccol < grid.cols && preedit.is_empty() {
                 let cell = &grid.cells[crow][ccol];
                 let mode = grid.current_mode();
                 let shape = mode.map(|m| m.shape.as_str()).unwrap_or("block");
