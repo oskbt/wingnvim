@@ -1063,6 +1063,56 @@ pcall(function()
 end)
 "#;
 
+/// :connect / :restart で nvim が離れるときの始末。設定の読み込み中に実行されても効くよう、UI が付く前に送る
+const LEAVE_LUA: &str = r#"
+local g = vim.api.nvim_create_augroup('nvimgui_leave', { clear = true })
+local left = false
+-- 知らせを送った直後に nvim が終わると、書きかけの送信が捨てられて GUI に届かない。
+-- 返事が来れば、それより前に送ったものは届いている (返事をするのは rpc.rs の読み取りスレッド)
+local function sync(c)
+  local ok, info = pcall(vim.api.nvim_get_chan_info, c)
+  if not (ok and info.client and info.client.name == 'wingnvim') then return false end
+  return (pcall(vim.rpcrequest, c, 'nvimgui_sync'))
+end
+-- 離れた nvim はコンソールを作り直す。既定のターミナルが窓を出し終える前に終わると、空の窓が残る。
+-- 出し終えると、ターミナルの窓がコンソールの窓の持ち主になる
+local function wait_terminal(limit)
+  if vim.fn.has('win32') == 0 then return end
+  pcall(function()
+    local ffi = require('ffi')
+    ffi.cdef([[
+      void *GetConsoleWindow(void);
+      void *GetWindow(void *hwnd, unsigned int cmd);
+      int GetClassNameA(void *hwnd, char *name, int max);
+    ]])
+    local kernel, user = ffi.load('kernel32'), ffi.load('user32')
+    local name, GW_OWNER = ffi.new('char[64]'), 4
+    local start = vim.uv.hrtime()
+    repeat
+      local con = kernel.GetConsoleWindow()
+      if con == nil then return end
+      user.GetClassNameA(con, name, 64)
+      -- ターミナルを通さない、ふつうのコンソールなら待たなくてよい
+      if ffi.string(name) == 'ConsoleWindowClass' then return end
+      if user.GetWindow(con, GW_OWNER) ~= nil then
+        vim.uv.sleep(700) -- 持ち主が付いた直後ではまだ早い
+        return
+      end
+      vim.uv.sleep(20)
+    until vim.uv.hrtime() - start > limit * 1e6
+  end)
+end
+vim.api.nvim_create_autocmd('UIEnter', { group = g, callback = function() left = false end })
+vim.api.nvim_create_autocmd('UILeave', { group = g, callback = function() left = sync(vim.v.event.chan) end })
+vim.api.nvim_create_autocmd('VimLeavePre', { group = g, callback = function()
+  if vim.v.exitreason == 'restart' then
+    for _, ui in ipairs(vim.api.nvim_list_uis()) do sync(ui.chan) end
+  elseif left and #vim.api.nvim_list_uis() == 0 then
+    wait_terminal(5000)
+  end
+end })
+"#;
+
 const SETUP_LUA: &str = r#"
 -- 関数の定義は UI がなくても行う (nvim --clean --headless でテストするため)。
 -- UI への通知 (nvimgui_wins) だけは UI が付いているときに仕掛ける
@@ -1515,6 +1565,7 @@ impl App {
             "nvim_set_client_info",
             vec![Value::from("wingnvim"), Value::Map(vec![]), Value::from("ui"), Value::Map(vec![]), Value::Map(vec![])],
         );
+        self.rpc.notify("nvim_exec_lua", vec![Value::from(LEAVE_LUA), Value::Array(vec![])]);
         let opts = vec![
             (Value::from("rgb"), Value::from(true)),
             (Value::from("ext_linegrid"), Value::from(true)),

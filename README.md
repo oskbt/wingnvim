@@ -180,6 +180,7 @@ Run the tests with `cargo test --release` (the Lua side is checked with `nvim --
 - With the Windows Japanese layout setting, the <code>`</code> key of a US keyboard is taken by the IME as Hankaku/Zenkaku
 - `:popup` menus, `ext_cmdline` and the other extended UIs are not used
 - In Neovim 0.12, `:connect!` ends the old Neovim, which can exit before the window learns where to switch, and the window then closes. Use `:connect` without `!` there (the old Neovim keeps running)
+- When `:connect` switches to another Neovim, a console window may appear for about a second while the old one exits. It closes by itself
 - `:connect ssh://...` does not work: Neovim does not support it with the OpenSSH that comes with Windows. `:connect` without an address does not list Neovim instances running on Windows either, so give the address (`:echo v:servername` in the other Neovim shows it)
 - While attached to a Neovim on another machine or in WSL, files dropped on the window are not found there, because their paths are Windows paths
 

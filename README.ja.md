@@ -182,6 +182,7 @@ cargo build --release
 - US キーボードの <code>`</code> キーは、Windows が日本語配列の設定だと「半角/全角」として IME に取られます
 - `:popup` メニューや ext_cmdline などの拡張 UI は使っていません
 - Neovim 0.12 の `:connect!` は、元の nvim が繋ぎ先を窓に知らせる前に終わることがあり、そのときは窓が閉じます。0.12 では `!` なしの `:connect` を使ってください (元の nvim は動き続けます)
+- `:connect` で繋ぎ替えるとき、元の nvim が終わるまでの 1 秒ほど、コンソールの窓が出ることがあります。自動で閉じます
 - `:connect ssh://...` は使えません (Windows 付属の OpenSSH では Neovim が対応していません)。アドレスなしの `:connect` も Windows で動いている nvim を一覧に出さないので、アドレスを指定してください (相手の nvim で `:echo v:servername` とすると分かります)
 - 別のマシンや WSL の nvim に繋いでいるあいだは、窓に落としたファイルは開けません (Windows のパスが相手側では通じないため)
 
