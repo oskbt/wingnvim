@@ -92,7 +92,9 @@ fn measure_wide_glyphs(hwnd: HWND, id: u64, font: FontSpec, dpi: f32, alts: Vec<
     std::thread::spawn(move || {
         let t = std::time::Instant::now();
         let res = match Renderer::new(font, dpi) {
-            Ok(r) => {
+            Ok(mut r) => {
+                // 画面に描くときと同じフォントで測る
+                r.load_fallback();
                 let alts: Vec<String> = alts.into_iter().filter(|a| r.font_exists(a)).collect();
                 let (ranges, narrow) = r.scan_glyphs(&alts);
                 (ranges, narrow, alts)

@@ -2,7 +2,7 @@
 
 use crate::grid::{Grid, Rgb, Underline};
 use crate::Bar;
-use windows::core::{w, PCWSTR};
+use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -173,6 +173,121 @@ pub struct Renderer {
     /// narrow で使うフォント名。NUL 終端
     narrow_fonts: Vec<Vec<u16>>,
     pub wide_name: Option<String>,
+    /// 入っているフォントから文字を探す対応表。作れなければ Windows の選び方のまま
+    fallback: Option<IDWriteFontFallback>,
+    /// 対応表を別スレッドで作っているあいだの受け口。作るのに数十 ms かかるので、起動を待たせない
+    fallback_job: Option<std::sync::mpsc::Receiver<usize>>,
+}
+
+/// 代替フォントを当てない範囲。英数字と、フォントごとに意味の違う私用領域 (アイコンなど)
+const NO_FALLBACK: [(u32, u32); 3] = [(0, 0x7F), (0xE000, 0xF8FF), (0xF0000, 0x10FFFF)];
+
+/// ranges のうち、have (重なりのない昇順) に入っていない部分
+fn uncovered(ranges: &[(u32, u32)], have: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for &(mut a, b) in ranges {
+        for &(x, y) in have {
+            if y < a {
+                continue;
+            }
+            if x > b {
+                break;
+            }
+            if x > a {
+                out.push((a, x - 1));
+            }
+            a = y.saturating_add(1);
+            if y >= b {
+                break;
+            }
+        }
+        if a <= b && have.iter().all(|&(x, y)| a > y || b < x) {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
+/// have に new を足して、重なりのない昇順に直す
+fn cover(have: &mut Vec<(u32, u32)>, new: &[(u32, u32)]) {
+    have.extend_from_slice(new);
+    have.sort();
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(have.len());
+    for &(a, b) in have.iter() {
+        match out.last_mut() {
+            Some(last) if a <= last.1.saturating_add(1) => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    *have = out;
+}
+
+/// 旗になる文字。2 つ並べて国旗にする文字と、黒い旗に地域の記号を続けて地域の旗にする文字
+const FLAGS: [(u32, u32); 3] = [(0x1F1E6, 0x1F1FF), (0x1F3F4, 0x1F3F4), (0xE0020, 0xE007F)];
+
+/// Windows の代替フォント選びが拾わない文字を、入っているフォントから探して描くための対応表。
+/// Windows の選び方を先に試すので、これまで描けていた文字のフォントは変わらない。
+/// 国旗だけは別で、Windows の絵文字フォントには旗の絵がなく英字になるので、
+/// ほかの色つきの絵文字フォントが入っていれば、そちらを先に使う
+unsafe fn make_fallback(dw: &IDWriteFactory) -> windows::core::Result<IDWriteFontFallback> {
+    let dw2: IDWriteFactory2 = dw.cast()?;
+    let builder = dw2.CreateFontFallbackBuilder()?;
+    let system = dw2.GetSystemFontFallback()?;
+    let mut all: Option<IDWriteFontCollection> = None;
+    dw.GetSystemFontCollection(&mut all, false)?;
+    let Some(all) = all else {
+        builder.AddMappings(&system)?;
+        return builder.CreateFontFallback();
+    };
+    // 同じ文字を持つフォントが複数あるときは、絵文字と記号のために Windows が用意しているものを先に使う
+    let mut order: Vec<u32> = Vec::new();
+    for name in ["Segoe UI Emoji", "Segoe UI Symbol", "Segoe UI Historic"] {
+        let (mut i, mut found) = (0u32, windows::Win32::Foundation::BOOL(0));
+        if all.FindFamilyName(PCWSTR(to_wide(name).as_ptr()), &mut i, &mut found).is_ok() && found.as_bool() {
+            order.push(i);
+        }
+    }
+    let windows_own = order.len();
+    let rest: Vec<u32> = (0..all.GetFontFamilyCount()).filter(|i| !order.contains(i)).collect();
+    order.extend(rest);
+    // (名前, 持っている文字の範囲, 色つきか)
+    let fonts: Vec<(Vec<u16>, Vec<(u32, u32)>, bool)> = order
+        .iter()
+        .map(|&i| -> windows::core::Result<_> {
+            let family = all.GetFontFamily(i)?;
+            let font: IDWriteFont1 = family.GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL)?.cast()?;
+            let mut n = 0u32;
+            let _ = font.GetUnicodeRanges(None, &mut n);
+            let mut ranges = vec![DWRITE_UNICODE_RANGE::default(); n as usize];
+            font.GetUnicodeRanges(Some(&mut ranges), &mut n)?;
+            let names = family.GetFamilyNames()?;
+            let mut name = vec![0u16; names.GetStringLength(0)? as usize + 1];
+            names.GetString(0, &mut name)?;
+            let mut ranges: Vec<(u32, u32)> = ranges.iter().map(|r| (r.first, r.last)).collect();
+            ranges.sort();
+            let color = font.cast::<IDWriteFont2>().is_ok_and(|f| f.IsColorFont().as_bool());
+            Ok((name, ranges, color))
+        })
+        .map(|f| f.unwrap_or_default())
+        .collect();
+    let map = |ranges: &[(u32, u32)], name: &[u16]| {
+        let ranges: Vec<DWRITE_UNICODE_RANGE> = ranges.iter().map(|&(first, last)| DWRITE_UNICODE_RANGE { first, last }).collect();
+        builder.AddMapping(&ranges, &[name.as_ptr()], &all, PCWSTR::null(), PCWSTR::null(), 1.0)
+    };
+    for (name, ranges, color) in fonts.iter().skip(windows_own) {
+        if *color && uncovered(&FLAGS[..1], ranges).is_empty() {
+            let _ = map(&FLAGS, name);
+        }
+    }
+    builder.AddMappings(&system)?;
+    let mut have: Vec<(u32, u32)> = NO_FALLBACK.to_vec();
+    for (name, ranges, _) in &fonts {
+        let new = uncovered(ranges, &have);
+        if !new.is_empty() && map(&new, name).is_ok() {
+            cover(&mut have, &new);
+        }
+    }
+    builder.CreateFontFallback()
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -202,9 +317,9 @@ impl Renderer {
                     font.name = alt.to_string();
                 }
             }
-            let (formats, cell_w, cell_h, baseline) = Self::make_formats(&dw, &font, dpi, 0.0)?;
+            let (formats, cell_w, cell_h, baseline) = Self::make_formats(&dw, &font, dpi, 0.0, None)?;
             let small = Self::make_small(&dw, &font, dpi)?;
-            Ok(Renderer { d2d, dw, rt: None, brush: None, formats, small, cell_w, cell_h, baseline, font, dpi, linespace: 0.0, wide: None, narrow: Default::default(), narrow_fonts: Vec::new(), wide_name: None })
+            Ok(Renderer { fallback: None, fallback_job: None, d2d, dw, rt: None, brush: None, formats, small, cell_w, cell_h, baseline, font, dpi, linespace: 0.0, wide: None, narrow: Default::default(), narrow_fonts: Vec::new(), wide_name: None })
         }
     }
 
@@ -219,6 +334,39 @@ impl Renderer {
         let mut idx = 0u32;
         let mut exists = windows::Win32::Foundation::BOOL(0);
         coll.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists).is_ok() && exists.as_bool()
+    }
+
+    /// 代替フォントの対応表を、その場で作って使う (字形の幅を測るとき用。別スレッドで呼ぶこと)
+    pub fn load_fallback(&mut self) {
+        if self.fallback.is_none() {
+            self.fallback = unsafe { make_fallback(&self.dw) }.ok();
+            let _ = self.set_font(self.font.clone(), self.dpi);
+        }
+    }
+
+    /// 代替フォントの対応表を別スレッドで作り始め、できていたら使い始める。できたら窓を描き直させる
+    fn poll_fallback(&mut self, hwnd: HWND) {
+        if self.fallback.is_some() {
+            return;
+        }
+        let Some(rx) = &self.fallback_job else {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let h = hwnd.0 as isize;
+            std::thread::spawn(move || unsafe {
+                let made = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED).and_then(|dw| make_fallback(&dw));
+                if let Ok(f) = made {
+                    if tx.send(f.into_raw() as usize).is_ok() {
+                        let _ = windows::Win32::Graphics::Gdi::InvalidateRect(HWND(h as *mut _), None, false);
+                    }
+                }
+            });
+            self.fallback_job = Some(rx);
+            return;
+        };
+        if let Ok(p) = rx.try_recv() {
+            self.fallback = Some(unsafe { IDWriteFontFallback::from_raw(p as *mut _) });
+            let _ = self.set_font(self.font.clone(), self.dpi);
+        }
     }
 
     pub fn font_exists(&self, name: &str) -> bool {
@@ -246,6 +394,7 @@ impl Renderer {
         font: &FontSpec,
         dpi: f32,
         linespace: f32,
+        fallback: Option<&IDWriteFontFallback>,
     ) -> windows::core::Result<([IDWriteTextFormat; 4], f32, f32, f32)> {
         let px = font.pt * dpi / 72.0;
         let name = to_wide(&font.name);
@@ -260,6 +409,9 @@ impl Renderer {
                 w!("ja-jp"),
             )?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            if let (Some(fb), Ok(f1)) = (fallback, f.cast::<IDWriteTextFormat1>()) {
+                let _ = f1.SetFontFallback(fb);
+            }
             Ok(f)
         };
         let normal = mk(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL)?;
@@ -366,7 +518,7 @@ impl Renderer {
 
     pub fn set_font(&mut self, font: FontSpec, dpi: f32) -> windows::core::Result<()> {
         unsafe {
-            let (formats, w, h, b) = Self::make_formats(&self.dw, &font, dpi, self.linespace)?;
+            let (formats, w, h, b) = Self::make_formats(&self.dw, &font, dpi, self.linespace, self.fallback.as_ref())?;
             self.small = Self::make_small(&self.dw, &font, dpi)?;
             self.formats = formats;
             self.cell_w = w;
@@ -488,6 +640,7 @@ impl Renderer {
         sel: Option<((i64, i64), (i64, i64))>,
         notice: &[&str],
     ) {
+        self.poll_fallback(hwnd);
         if self.ensure_rt(hwnd, w, h).is_err() {
             return;
         }
@@ -956,6 +1109,40 @@ mod line_tests {
                     assert_eq!(whole, split, "{k:?} {cw}");
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn uncovered_is_what_is_left() {
+        let have = [(10, 20), (30, 40)];
+        assert_eq!(uncovered(&[(0, 5)], &have), [(0, 5)]);
+        assert_eq!(uncovered(&[(12, 18)], &have), []);
+        assert_eq!(uncovered(&[(5, 45)], &have), [(5, 9), (21, 29), (41, 45)]);
+        assert_eq!(uncovered(&[(15, 35)], &have), [(21, 29)]);
+        assert_eq!(uncovered(&[(20, 21), (40, 41)], &have), [(21, 21), (41, 41)]);
+        assert_eq!(uncovered(&[(0, u32::MAX)], &[(0, u32::MAX)]), []);
+        assert_eq!(uncovered(&[(3, 4)], &[]), [(3, 4)]);
+    }
+
+    #[test]
+    fn cover_merges() {
+        let mut have = vec![(10, 20), (30, 40)];
+        cover(&mut have, &[(21, 29), (50, 60), (0, 3)]);
+        assert_eq!(have, [(0, 3), (10, 40), (50, 60)]);
+    }
+
+    #[test]
+    fn fallback_is_built() {
+        unsafe {
+            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let t = std::time::Instant::now();
+            make_fallback(&dw).unwrap();
+            println!("make_fallback: {} ms", t.elapsed().as_millis());
         }
     }
 }
