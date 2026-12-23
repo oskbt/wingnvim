@@ -261,8 +261,7 @@ struct App {
     cellw_key: Option<String>,
     /// 終了を指示して窓を隠した時刻 (nvim の終了は裏で待つ)
     hide_since: Option<std::time::Instant>,
-    /// クリップボードへ書けずに、書き直した回数
-    clip_tries: u32,
+    clip_retry: Option<ClipRetry>,
     /// 全画面表示のあいだ: 全画面にする前の窓の位置と大きさ
     fullscreen: Option<WINDOWPLACEMENT>,
     /// タスクバーのボタンに進み具合を出す口 (最初に使うときに作る)
@@ -359,6 +358,32 @@ unsafe fn set_opacity(hwnd: HWND, percent: u32) {
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), (percent.max(20) * 255 / 100) as u8, LWA_ALPHA);
     }
     let _ = InvalidateRect(hwnd, None, false);
+}
+
+struct ClipRetry {
+    copy: (String, String),
+    sequence: u32,
+    tries: u32,
+}
+
+enum ClipWrite {
+    Written,
+    Busy,
+    Changed,
+    Failed,
+}
+
+// 再試行中に別のコピーが入ったら、古い内容で上書きしない。
+fn clip_changed(expected: Option<u32>, current: u32) -> bool {
+    expected.is_some_and(|seq| seq == 0 || seq != current)
+}
+
+#[test]
+fn clipboard_retry_requires_unchanged_sequence() {
+    assert!(!clip_changed(None, 42));
+    assert!(!clip_changed(Some(42), 42));
+    assert!(clip_changed(Some(42), 43));
+    assert!(clip_changed(Some(0), 0));
 }
 
 /// ホイールの量を足し合わせて、たまった目盛りの数を返す (上・右が正)。向きが変わったら、残りは捨てる
@@ -902,7 +927,7 @@ fn main() {
                 cellw_next: 0,
                 cellw_key: None,
                 hide_since: None,
-                clip_tries: 0,
+                clip_retry: None,
                 fullscreen: None,
                 taskbar: None,
                 last_mouse_cell: (-1, -1),
@@ -1971,6 +1996,8 @@ impl App {
         self.wins.clear();
         // 前の nvim についての覚え書きを捨てる: ホイールの残り、未保存の印、タスクバーの進み具合
         self.wheel_rest = [0, 0];
+        self.clip_retry = None;
+        unsafe { let _ = KillTimer(self.hwnd, CLIP_TIMER); }
         self.unsaved = false;
         if let Ok(mut p) = rpc::PENDING_COPY.lock() {
             *p = None;
@@ -2380,59 +2407,67 @@ impl App {
     }
 
     /// 文字列をクリップボードへ (CF_UNICODETEXT)
-    /// 書けたら true。ほかのアプリがクリップボードを開いているあいだは書けない
-    fn set_clipboard(&self, text: &str) -> bool {
+    fn set_clipboard(&self, text: &str, expected: Option<u32>) -> ClipWrite {
         use windows::Win32::System::DataExchange::*;
         use windows::Win32::System::Memory::*;
         use windows::Win32::System::Ole::CF_UNICODETEXT;
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
             if OpenClipboard(self.hwnd).is_err() {
-                return false;
+                return ClipWrite::Busy;
             }
-            let _ = EmptyClipboard();
-            let mut done = false;
-            if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
+            // 開いてから照合し、確認と書き込みの間に別のアプリが書く余地をなくす。
+            let mut result = ClipWrite::Failed;
+            if clip_changed(expected, GetClipboardSequenceNumber()) {
+                result = ClipWrite::Changed;
+            } else if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
                 let p = GlobalLock(h) as *mut u16;
                 if !p.is_null() {
                     std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
                     let _ = GlobalUnlock(h);
-                    done = SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(h.0)).is_ok();
+                    if EmptyClipboard().is_ok() && SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(h.0)).is_ok() {
+                        result = ClipWrite::Written;
+                    }
+                }
+                if !matches!(result, ClipWrite::Written) {
+                    let _ = windows::Win32::Foundation::GlobalFree(h);
                 }
             }
             let _ = CloseClipboard();
-            done
+            result
         }
     }
 
-    /// nvim に頼まれたコピーをクリップボードへ書く。書けなければ、少し待って書き直す。
-    /// 書けるまでは rpc::PENDING_COPY に残るので、nvim が読みに来たら、コピーしたものが返る
-    fn write_copy(&mut self, copy: (String, String)) {
-        let same = |p: &Option<(String, String)>| p.as_ref() == Some(&copy);
-        if self.set_clipboard(&copy.0.replace('\n', "\r\n")) {
-            if let Ok(mut last) = rpc::LAST_COPY.lock() {
-                *last = Some(copy.clone());
-            }
-        } else if self.clip_tries < 10 {
-            self.clip_tries += 1;
-            log(&format!("clipboard: busy, retry {}", self.clip_tries));
-            unsafe {
-                SetTimer(self.hwnd, CLIP_TIMER, 200, None);
-            }
-            return;
-        } else {
-            log("clipboard: gave up");
-        }
-        // 書き終えた (か、あきらめた) ので、読み取りはクリップボードから返す。そのあいだに次のコピーが届いていたら、それは残す
-        self.clip_tries = 0;
-        unsafe {
-            let _ = KillTimer(self.hwnd, CLIP_TIMER);
-        }
+    fn finish_copy(&mut self, copy: &(String, String)) {
+        self.clip_retry = None;
+        unsafe { let _ = KillTimer(self.hwnd, CLIP_TIMER); }
         if let Ok(mut p) = rpc::PENDING_COPY.lock() {
-            if same(&p) {
+            if p.as_ref() == Some(copy) {
                 *p = None;
             }
         }
+    }
+
+    fn write_copy(&mut self, mut job: ClipRetry) {
+        let expected = (job.tries > 0).then_some(job.sequence);
+        match self.set_clipboard(&job.copy.0.replace('\n', "\r\n"), expected) {
+            ClipWrite::Written => {
+                if let Ok(mut last) = rpc::LAST_COPY.lock() {
+                    *last = Some(job.copy.clone());
+                }
+            }
+            ClipWrite::Busy if job.tries < 10 && job.sequence != 0 => {
+                job.tries += 1;
+                if unsafe { SetTimer(self.hwnd, CLIP_TIMER, 200, None) } != 0 {
+                    self.clip_retry = Some(job);
+                    return;
+                }
+                log("clipboard: retry timer failed");
+            }
+            ClipWrite::Changed => log("clipboard: newer copy, cancelled retry"),
+            _ => log("clipboard: write failed"),
+        }
+        self.finish_copy(&job.copy);
     }
 
     /// nvim は動かしたまま窓を閉じる (接続はプロセスの終了で切れる)
@@ -3305,8 +3340,8 @@ impl App {
                     }
                     if name == "nvimgui_clipboard_set" {
                         // クリップボードのない nvim (SSH で繋いだ先など) が、"+ へ入れた
-                        self.clip_tries = 0;
-                        self.write_copy(rpc::copy_args(&args));
+                        let sequence = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+                        self.write_copy(ClipRetry { copy: rpc::copy_args(&args), sequence, tries: 0 });
                     }
                     if name == "nvimgui_pumheight" {
                         self.grid.pum_height = args.first().and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -3730,7 +3765,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 if a.sel.is_some() && ctrl && vk == VIRTUAL_KEY(b'C' as u16) {
                     let text = a.sel_text();
-                    a.set_clipboard(&text);
+                    if matches!(a.set_clipboard(&text, None), ClipWrite::Written) {
+                        if let Some(job) = a.clip_retry.take() {
+                            a.finish_copy(&job.copy);
+                        }
+                    }
                     return true;
                 }
                 if a.sel.is_some() && !matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU) {
@@ -4156,13 +4195,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return;
                 }
                 let (row, col) = a.cell_at(pt.x, pt.y);
+                // 候補の説明の枠の上では、何もしない (裏の画面を送らない)
+                if a.grid.on_pum_info(row, col) {
+                    return;
+                }
                 // タッチパッドなどは、1 目盛り (120) より細かい量を何度も送ってくる。1 目盛りぶんたまるまで足し合わせる
                 let notches = wheel_notches(&mut a.wheel_rest[(msg == WM_MOUSEHWHEEL) as usize], delta);
                 if notches == 0 {
-                    return;
-                }
-                // 候補の説明の枠の上では、何もしない (裏の画面を送らない)
-                if a.grid.on_pum_info(row, col) {
                     return;
                 }
                 // 自前で描いた補完メニューの上では、メニューの中身を送る
@@ -4189,10 +4228,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TIMER => {
             if wparam.0 == CLIP_TIMER {
-                with_app(|a| match rpc::PENDING_COPY.lock().ok().and_then(|p| p.clone()) {
-                    Some(copy) => a.write_copy(copy),
-                    None => {
-                        let _ = KillTimer(hwnd, CLIP_TIMER);
+                let _ = KillTimer(hwnd, CLIP_TIMER);
+                with_app(|a| {
+                    if let Some(job) = a.clip_retry.take() {
+                        a.write_copy(job);
                     }
                 });
                 return LRESULT(0);
