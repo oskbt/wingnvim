@@ -818,6 +818,10 @@ impl Renderer {
                             rt.FillRectangle(&D2D_RECT_F { left, top: y + top, right, bottom: y + bottom }, &brush);
                         }
                     }
+                    if attr.overline {
+                        brush.SetColor(&color(fg));
+                        rt.FillRectangle(&D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + 1.0 }, &brush);
+                    }
                     if attr.strikethrough {
                         brush.SetColor(&color(fg));
                         let sy = y + ch * 0.55;
@@ -886,6 +890,8 @@ impl Renderer {
                         let mut gm = DWRITE_TEXT_METRICS::default();
                         let _ = layout.GetMetrics(&mut gm);
                         let gw = gm.widthIncludingTrailingWhitespace;
+                        // 何も描かれない文字は、本文と同じく □ にする
+                        let (layout, gw) = self.tofu_for(&cell.text, &layout, gw, cell_px + cw * 8.0, fi).unwrap_or((layout, gw));
                         let mut avail = cell_px;
                         let joins = joins_cells(&cell.text);
                         if gw > avail + 0.5 && !joins {

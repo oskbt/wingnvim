@@ -210,7 +210,7 @@ Run the tests with `cargo test --release` (the Lua side is checked with `nvim --
 - In buffers with many folds or wrapped lines, the scrollbar thumb position is an approximation based on line numbers
 - With the Windows Japanese layout setting, the <code>`</code> key of a US keyboard is taken by the IME as Hankaku/Zenkaku
 - The extended UIs that draw the command line and messages as window parts (`ext_cmdline`, `ext_messages` and so on) are not used
-- While the completion menu is drawn as a rounded popup, the description of a candidate (`popup` and `preview` in `completeopt`) is not shown and `pumheight` is not followed (up to 15 items are listed). Set `[popupmenu] native = false` if you need them
+- While the completion menu is drawn as a rounded popup, the description of a candidate (`popup` and `preview` in `completeopt`) is not shown. Set `[popupmenu] native = false` if you need it
 - In Neovim 0.12, `:connect!` ends the old Neovim, which can exit before the window learns where to switch, and the window then closes. Use `:connect` without `!` there (the old Neovim keeps running)
 - When `:connect` switches to another Neovim, a console window may appear for about a second while the old one exits. It closes by itself
 - `:connect ssh://...` does not work as it is: Neovim does not support it with the OpenSSH that comes with Windows. [wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim) makes it work. `:connect` without an address does not list Neovim instances running on Windows, so give the address (`:echo v:servername` in the other Neovim shows it)

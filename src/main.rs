@@ -1179,6 +1179,15 @@ local function send()
   return list
 end
 _G.nvimgui_wins = send
+-- 'pumheight' は nvim が UI に知らせないので、変わるたびに送る (補完メニューを GUI が描くときに使う)
+do
+  local g = vim.api.nvim_create_augroup('nvimgui_pum', { clear = true })
+  local function send_pumheight() tell('nvimgui_pumheight', vim.o.pumheight) end
+  vim.api.nvim_create_autocmd('OptionSet', { group = g, pattern = 'pumheight', callback = send_pumheight })
+  -- 起動時の設定ファイルでの変更は OptionSet にならない
+  vim.api.nvim_create_autocmd('VimEnter', { group = g, callback = send_pumheight })
+  send_pumheight()
+end
 -- ===== 外で書き換えられたファイルの確認 (GUI が裏で調べる。filecheck.rs を参照) =====
 -- ファイルを読み込んだ・保存した直後の更新時刻とサイズを控えておく (GUI が比べる基準)
 local stamps = {}
@@ -2807,6 +2816,13 @@ impl App {
                         }
                     }
                     self.blink_sync();
+                    // :suspend (Ctrl+Z): GUI には止まる先がないので、gvim と同じく窓を最小化する
+                    if std::mem::take(&mut self.grid.suspend) {
+                        // ここで直に最小化すると、大きさの変更の知らせがこの処理の途中に割り込む
+                        unsafe {
+                            let _ = PostMessageW(self.hwnd, WM_SYSCOMMAND, WPARAM(windows::Win32::UI::WindowsAndMessaging::SC_MINIMIZE as usize), LPARAM(0));
+                        }
+                    }
                     match self.grid.bell.take() {
                         Some(false) => unsafe {
                             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_OK);
@@ -2865,6 +2881,9 @@ impl App {
                     log(&format!("notify {name} {args:?}"));
                     if name == "nvimgui_info" {
                         self.show_info();
+                    }
+                    if name == "nvimgui_pumheight" {
+                        self.grid.pum_height = args.first().and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                     }
                     if name == "nvimgui_files" {
                         if let Some(Value::Array(list)) = args.first() {

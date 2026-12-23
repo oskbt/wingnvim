@@ -27,6 +27,9 @@ pub struct HlAttr {
     pub italic: bool,
     pub underline: Option<Underline>,
     pub strikethrough: bool,
+    pub overline: bool,
+    /// 文字を薄く描く
+    pub dim: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -122,6 +125,10 @@ pub struct Grid {
     pub pum: Option<Pum>,
     /// 補完メニューの位置や大きさが変わった (GUI が nvim に知らせたら下ろす)
     pub pum_moved: bool,
+    /// 'pumheight' (補完メニューに一度に並べる数の上限。0 なら入るだけ)
+    pub pum_height: usize,
+    /// nvim が :suspend を知らせた (GUI が窓を最小化したら下ろす)
+    pub suspend: bool,
     pub dirty: bool,
 }
 
@@ -151,7 +158,6 @@ pub struct Pum {
 }
 
 /// 補完メニューに一度に並べる項目の上限
-pub const PUM_MAX_ROWS: usize = 15;
 
 /// 文字列が占める桁数のおおよそ (全角は 2 桁)
 pub fn text_cells(s: &str) -> usize {
@@ -167,12 +173,13 @@ pub fn text_cells(s: &str) -> usize {
 impl Pum {
     /// 項目と、nvim が知らせた基準の位置 (語の先頭の行と桁) から、枠の置き場所を決める。
     /// 下に入るだけの行があれば下、なければ広いほうに出す。いちばん下の行 (コマンドライン) には重ねない
-    pub fn place(items: Vec<PumItem>, selected: i64, row: usize, col: usize, rows: usize, cols: usize) -> Pum {
+    pub fn place(items: Vec<PumItem>, selected: i64, row: usize, col: usize, rows: usize, cols: usize, max: usize) -> Pum {
         let col_w = |f: fn(&PumItem) -> &str| items.iter().map(|i| text_cells(f(i))).max().unwrap_or(0);
         let widths = [col_w(|i| &i.word), col_w(|i| &i.kind), col_w(|i| &i.menu)];
         // 左右に 1 桁ずつの余白、列の間に 1 桁、右にスクロールバーの 1 桁
         let want = 2 + widths[0] + widths[1..].iter().filter(|w| **w > 0).map(|w| w + 1).sum::<usize>();
-        let n = items.len().min(PUM_MAX_ROWS);
+        // 'pumheight' が 0 なら、nvim と同じく入るだけ並べる
+        let n = if max == 0 { items.len() } else { items.len().min(max) };
         let below = rows.saturating_sub(row + 2);
         let above = row;
         let (top_row, height) = if below >= n.min(5) || below >= above { (row + 1, n.min(below)) } else { (row - n.min(above), n.min(above)) };
@@ -247,6 +254,8 @@ impl Default for Grid {
             msgsep_hl: None,
             relink: None,
             pum: None,
+            pum_height: 0,
+            suspend: false,
             pum_moved: false,
             dirty: false,
             tabs: Vec::new(),
@@ -333,7 +342,8 @@ impl Grid {
                             h.fg = g("foreground");
                             h.bg = g("background");
                             h.sp = g("special");
-                            h.reverse = b("reverse");
+                            // standout は、端末と同じく反転として見せる
+                            h.reverse = b("reverse") != b("standout");
                             h.bold = b("bold");
                             h.italic = b("italic");
                             h.underline = [
@@ -346,6 +356,8 @@ impl Grid {
                             .into_iter()
                             .find_map(|(k, u)| b(k).then_some(u));
                             h.strikethrough = b("strikethrough");
+                            h.overline = b("overline");
+                            h.dim = b("dim");
                         }
                         self.hl.insert(id, h);
                     }
@@ -451,7 +463,7 @@ impl Grid {
                         let items = a.first().and_then(|v| v.as_array()).map(|l| l.iter().map(|v| PumItem { word: text(v, 0), kind: text(v, 1), menu: text(v, 2) }).collect()).unwrap_or_default();
                         let at = |i: usize| a.get(i).and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
                         let selected = a.get(1).and_then(|v| v.as_i64()).unwrap_or(-1);
-                        self.pum = Some(Pum::place(items, selected, at(2), at(3), self.rows, self.cols));
+                        self.pum = Some(Pum::place(items, selected, at(2), at(3), self.rows, self.cols, self.pum_height));
                         self.pum_moved = true;
                         self.dirty = true;
                     }
@@ -486,6 +498,7 @@ impl Grid {
                         }
                     }
                     "bell" => self.bell = Some(false),
+                    "suspend" => self.suspend = true,
                     "visual_bell" => self.bell = Some(true),
                     "flush" => flushed = true,
                     _ => {}
@@ -528,6 +541,11 @@ impl Grid {
         let mut bg = a.bg.unwrap_or(self.default_bg);
         if a.reverse {
             std::mem::swap(&mut fg, &mut bg);
+        }
+        if a.dim {
+            // 文字の色を、背景との中ほどまで寄せる
+            let mix = |s: u32| (((fg.0 >> s) & 0xff) + ((bg.0 >> s) & 0xff)) / 2;
+            fg = Rgb(mix(16) << 16 | mix(8) << 8 | mix(0));
         }
         let sp = a.sp.unwrap_or(fg);
         (fg, bg, sp, a)
@@ -616,7 +634,14 @@ mod tests {
         g.apply_redraw(&[ev("grid_resize", vec![Value::from(1), Value::from(80), Value::from(24)])]);
         g.apply_redraw(&[pum_show(30, -1, 3, 10)]);
         let p = g.pum.clone().unwrap();
-        assert_eq!((p.row, p.col, p.height, p.top), (4, 9, PUM_MAX_ROWS, 0));
+        // 'pumheight' が 0 なら、下に入るだけ (24 行のうち、語の行より下で、いちばん下の行を除く 19 行)
+        assert_eq!((p.row, p.col, p.height, p.top), (4, 9, 19, 0));
+        g.pum_height = 5;
+        g.apply_redraw(&[pum_show(30, -1, 3, 10)]);
+        assert_eq!(g.pum.as_ref().unwrap().height, 5);
+        // 以降は 15 項目までで確かめる
+        g.pum_height = 15;
+        g.apply_redraw(&[pum_show(30, -1, 3, 10)]);
         // 語 6 桁 (word10 など)・種類 1 桁・説明 4 桁 (全角 2 文字) と、余白・列の間・スクロールバー
         assert_eq!((p.widths, p.width), ([6, 1, 4], 2 + 6 + 2 + 5 + 1));
         assert!(g.pum_moved);
@@ -648,7 +673,7 @@ mod tests {
         let p = g.pum.clone().unwrap();
         assert_eq!(p.col + p.width, 40);
         // ホイールでずらしても、範囲の外へは出ない
-        let mut p = Pum::place((0..20).map(|_| PumItem::default()).collect(), -1, 0, 0, 12, 40);
+        let mut p = Pum::place((0..20).map(|_| PumItem::default()).collect(), -1, 0, 0, 12, 40, 0);
         p.scroll(100);
         assert_eq!(p.top, 20 - p.height);
         p.scroll(-100);
@@ -741,8 +766,13 @@ mod tests {
         g.apply_redraw(&[
             def(10, &[("underline", on.clone()), ("foreground", Value::from(1)), ("background", Value::from(2))]),
             def(11, &[("underline", on.clone()), ("reverse", on.clone()), ("foreground", Value::from(1)), ("background", Value::from(2))]),
-            def(12, &[("bold", on)]),
+            def(12, &[("bold", on.clone())]),
+            def(13, &[("standout", on.clone()), ("foreground", Value::from(1)), ("background", Value::from(2))]),
+            def(14, &[("dim", on.clone()), ("overline", on), ("foreground", Value::from(0xffffff)), ("background", Value::from(0x000000))]),
         ]);
+        // standout は反転、dim は文字の色を背景に寄せる
+        assert_eq!((g.colors(13).0, g.colors(13).1), (Rgb(2), Rgb(1)));
+        assert_eq!((g.colors(14).0, g.colors(14).3.overline), (Rgb(0x7f7f7f), true));
         assert_eq!(g.colors(10).2, Rgb(1));
         assert_eq!(g.colors(11).2, Rgb(2));
         assert_eq!(g.colors(12).3.underline, None);
