@@ -3663,6 +3663,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     return;
                 }
+                // 自前で描いた補完メニューの上: 乗せた項目を選ぶ (挿入はしない)。
+                // ポインターが実際に動いたときだけにして、置いたままのマウスがキーでの選択を奪わないようにする
+                {
+                    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
+                    let at = ((x as i64) << 32) | (y as i64 & 0xffff_ffff);
+                    let moved = LAST.swap(at, std::sync::atomic::Ordering::Relaxed) != at;
+                    let (row, col) = a.cell_at(x, y);
+                    if let Some((i, sel)) = a.grid.pum.as_ref().and_then(|p| p.item_at(row, col).map(|i| (i, p.selected))) {
+                        if moved && sel != i as i64 && a.tab_drag.is_none() && a.drag.is_none() && a.sep_press.is_none() {
+                            a.rpc.notify("nvim_select_popupmenu_item", vec![Value::from(i as i64), Value::from(false), Value::from(false), Value::Map(vec![])]);
+                        }
+                        return;
+                    }
+                }
                 if let Some((idx, start, moved)) = a.tab_drag {
                     if !moved && ((x - start.x).abs() > TAB_DRAG_THRESHOLD || (y - start.y).abs() > TAB_DRAG_THRESHOLD) {
                         a.tab_drag = Some((idx, start, true));
