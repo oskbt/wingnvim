@@ -62,6 +62,8 @@ const DEFAULT_FONT: &str = "Myrica M";
 const DEFAULT_PT: f32 = 12.0;
 /// タブのポップアップ用タイマー ID
 const TIP_TIMER: usize = 1;
+/// nvim に頼まれたコピーを、クリップボードへ書き直す (ほかのアプリが使っていて書けなかったとき)
+const CLIP_TIMER: usize = 8;
 /// 待機ウィンドウ: 読み込んだスクリプトが変わっていないか調べる
 const WATCH_TIMER: usize = 2;
 /// カーソルの点滅
@@ -259,6 +261,8 @@ struct App {
     cellw_key: Option<String>,
     /// 終了を指示して窓を隠した時刻 (nvim の終了は裏で待つ)
     hide_since: Option<std::time::Instant>,
+    /// クリップボードへ書けずに、書き直した回数
+    clip_tries: u32,
     /// 全画面表示のあいだ: 全画面にする前の窓の位置と大きさ
     fullscreen: Option<WINDOWPLACEMENT>,
     /// タスクバーのボタンに進み具合を出す口 (最初に使うときに作る)
@@ -898,6 +902,7 @@ fn main() {
                 cellw_next: 0,
                 cellw_key: None,
                 hide_since: None,
+                clip_tries: 0,
                 fullscreen: None,
                 taskbar: None,
                 last_mouse_cell: (-1, -1),
@@ -1317,8 +1322,12 @@ do
       win = vim.api.nvim_open_win(buf, false, { split = 'above', win = 0, height = math.max(1, math.min(#lines, vim.o.previewheight)) })
       vim.wo[win].previewwindow = true
     elseif vim.api.nvim_win_get_buf(win) ~= buf then
-      -- プレビューウィンドウにほかのバッファが出ていたら、nvim と同じく、窓だけ借りて説明のバッファに替える
-      vim.api.nvim_win_set_buf(win, buf)
+      -- プレビューウィンドウにほかのバッファが出ている。窓から外しても消えないバッファなら、窓だけ借りる。
+      -- 外すと消えるもの (bufhidden が wipe など) は、ほかのプラグインのものかもしれないので、説明を出さない
+      local other = vim.api.nvim_win_get_buf(win)
+      local bh = vim.bo[other].bufhidden
+      local kept = #vim.fn.win_findbuf(other) > 1 or bh == 'hide' or (bh == '' and vim.o.hidden)
+      if not kept or not pcall(vim.api.nvim_win_set_buf, win, buf) then return end
     end
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -2371,25 +2380,58 @@ impl App {
     }
 
     /// 文字列をクリップボードへ (CF_UNICODETEXT)
-    fn set_clipboard(&self, text: &str) {
+    /// 書けたら true。ほかのアプリがクリップボードを開いているあいだは書けない
+    fn set_clipboard(&self, text: &str) -> bool {
         use windows::Win32::System::DataExchange::*;
         use windows::Win32::System::Memory::*;
         use windows::Win32::System::Ole::CF_UNICODETEXT;
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
             if OpenClipboard(self.hwnd).is_err() {
-                return;
+                return false;
             }
             let _ = EmptyClipboard();
+            let mut done = false;
             if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
                 let p = GlobalLock(h) as *mut u16;
                 if !p.is_null() {
                     std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
                     let _ = GlobalUnlock(h);
-                    let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(h.0));
+                    done = SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(h.0)).is_ok();
                 }
             }
             let _ = CloseClipboard();
+            done
+        }
+    }
+
+    /// nvim に頼まれたコピーをクリップボードへ書く。書けなければ、少し待って書き直す。
+    /// 書けるまでは rpc::PENDING_COPY に残るので、nvim が読みに来たら、コピーしたものが返る
+    fn write_copy(&mut self, copy: (String, String)) {
+        let same = |p: &Option<(String, String)>| p.as_ref() == Some(&copy);
+        if self.set_clipboard(&copy.0.replace('\n', "\r\n")) {
+            if let Ok(mut last) = rpc::LAST_COPY.lock() {
+                *last = Some(copy.clone());
+            }
+        } else if self.clip_tries < 10 {
+            self.clip_tries += 1;
+            log(&format!("clipboard: busy, retry {}", self.clip_tries));
+            unsafe {
+                SetTimer(self.hwnd, CLIP_TIMER, 200, None);
+            }
+            return;
+        } else {
+            log("clipboard: gave up");
+        }
+        // 書き終えた (か、あきらめた) ので、読み取りはクリップボードから返す。そのあいだに次のコピーが届いていたら、それは残す
+        self.clip_tries = 0;
+        unsafe {
+            let _ = KillTimer(self.hwnd, CLIP_TIMER);
+        }
+        if let Ok(mut p) = rpc::PENDING_COPY.lock() {
+            if same(&p) {
+                *p = None;
+            }
         }
     }
 
@@ -3263,17 +3305,8 @@ impl App {
                     }
                     if name == "nvimgui_clipboard_set" {
                         // クリップボードのない nvim (SSH で繋いだ先など) が、"+ へ入れた
-                        let copy = rpc::copy_args(&args);
-                        self.set_clipboard(&copy.0.replace('\n', "\r\n"));
-                        if let Ok(mut last) = rpc::LAST_COPY.lock() {
-                            *last = Some(copy.clone());
-                        }
-                        // 書き終えたので、読み取りはクリップボードから返せる (そのあいだに次のコピーが届いていたら、それは残す)
-                        if let Ok(mut p) = rpc::PENDING_COPY.lock() {
-                            if p.as_ref() == Some(&copy) {
-                                *p = None;
-                            }
-                        }
+                        self.clip_tries = 0;
+                        self.write_copy(rpc::copy_args(&args));
                     }
                     if name == "nvimgui_pumheight" {
                         self.grid.pum_height = args.first().and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -4128,6 +4161,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if notches == 0 {
                     return;
                 }
+                // 候補の説明の枠の上では、何もしない (裏の画面を送らない)
+                if a.grid.on_pum_info(row, col) {
+                    return;
+                }
                 // 自前で描いた補完メニューの上では、メニューの中身を送る
                 let on_item = a.grid.pum_item_at(row, col).is_some();
                 if let Some(p) = a.grid.pum.as_mut().filter(|_| on_item) {
@@ -4151,6 +4188,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_TIMER => {
+            if wparam.0 == CLIP_TIMER {
+                with_app(|a| match rpc::PENDING_COPY.lock().ok().and_then(|p| p.clone()) {
+                    Some(copy) => a.write_copy(copy),
+                    None => {
+                        let _ = KillTimer(hwnd, CLIP_TIMER);
+                    }
+                });
+                return LRESULT(0);
+            }
             if wparam.0 == FLASH_TIMER {
                 let _ = KillTimer(hwnd, FLASH_TIMER);
                 with_app(|a| {
