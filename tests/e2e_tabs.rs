@@ -69,13 +69,14 @@ fn wait_until<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
 }
 
 impl Gui {
-    /// (x, y) に窓を出し、nvim に args を渡して起動する
+    /// (x, y) に 1000x300 の窓を出し、nvim に args を渡して起動する。2 つ使うテストは (10, 10) と (10, 330) に置く:
+    /// 小さい画面 (1024x768) でも重ならない。重なると、手前の窓に隠れたタブバーには落とせない
     fn launch(dir: &Path, tag: &str, x: i32, y: i32, args: &[&str]) -> Gui {
         let pipe = format!(r"\\.\pipe\nvimgui-e2e-{tag}-{}", std::process::id());
         // タブを外に落として開く新しい窓の nvim も _vimrc を読まず、テストから話しかけられるようにする
         let spawn_pipe = format!("{pipe}-spawn");
         let state = dir.join(format!("state-{tag}.json"));
-        std::fs::write(&state, format!(r#"{{"x":{x},"y":{y},"w":1000,"h":500,"maximized":false}}"#)).unwrap();
+        std::fs::write(&state, format!(r#"{{"x":{x},"y":{y},"w":1000,"h":300,"maximized":false}}"#)).unwrap();
         // 設定ファイルは空 (既定値)。ユーザーの wingnvim.ini を読まない
         let cfg = dir.join(format!("config-{tag}.ini"));
         std::fs::write(&cfg, "").unwrap();
@@ -202,8 +203,8 @@ fn e2e_move_tab_to_other_window() {
     std::fs::write(dir.join("one.txt"), "one").unwrap();
     std::fs::write(dir.join("two 100%.txt"), "two").unwrap();
     std::fs::write(dir.join("other.txt"), "other").unwrap();
-    let a = Gui::launch(&dir, "moveA", 100, 150, &["-p", "one.txt", "two 100%.txt"]);
-    let b = Gui::launch(&dir, "moveB", 100, 750, &["other.txt"]);
+    let a = Gui::launch(&dir, "moveA", 10, 10, &["-p", "one.txt", "two 100%.txt"]);
+    let b = Gui::launch(&dir, "moveB", 10, 330, &["other.txt"]);
     wait_until("A のタブ 2 枚", 10, || (a.tab_names().len() == 2).then_some(()));
     // A の 2 枚目を B のタブバーの空き (右の方) へ
     let (x, y) = tab_point(1);
@@ -224,8 +225,8 @@ fn e2e_move_modified_tab_carries_changes() {
     let dir = tmpdir("modified");
     std::fs::write(dir.join("m1.txt"), "m1").unwrap();
     std::fs::write(dir.join("m2.txt"), "m2").unwrap();
-    let a = Gui::launch(&dir, "modA", 100, 150, &["-p", "m1.txt", "m2.txt"]);
-    let b = Gui::launch(&dir, "modB", 100, 750, &[]);
+    let a = Gui::launch(&dir, "modA", 10, 10, &["-p", "m1.txt", "m2.txt"]);
+    let b = Gui::launch(&dir, "modB", 10, 330, &[]);
     wait_until("A のタブ 2 枚", 10, || (a.tab_names().len() == 2).then_some(()));
     a.expr("execute('2tabnext | call setline(1, \"changed\") | call append(1, \"日本語\")')");
     let (x, y) = tab_point(1);
@@ -261,7 +262,7 @@ fn e2e_move_modified_tab_to_new_window() {
     let dir = tmpdir("modnew");
     std::fs::write(dir.join("k1.txt"), "k1").unwrap();
     std::fs::write(dir.join("k2.txt"), "k2").unwrap();
-    let a = Gui::launch(&dir, "modnewA", 100, 150, &["-p", "k1.txt", "k2.txt"]);
+    let a = Gui::launch(&dir, "modnewA", 10, 10, &["-p", "k1.txt", "k2.txt"]);
     wait_until("A のタブ 2 枚", 10, || (a.tab_names().len() == 2).then_some(()));
     a.expr("execute('2tabnext | call setline(1, \"edited\")')");
     let before = all_windows();
@@ -291,8 +292,8 @@ fn e2e_move_tab_shown_elsewhere_leaves_read_only_view() {
     let dir = tmpdir("shared");
     std::fs::write(dir.join("s1.txt"), "s1").unwrap();
     std::fs::write(dir.join("s2.txt"), "s2").unwrap();
-    let a = Gui::launch(&dir, "sharedA", 100, 150, &["-p", "s1.txt", "s2.txt"]);
-    let b = Gui::launch(&dir, "sharedB", 100, 750, &[]);
+    let a = Gui::launch(&dir, "sharedA", 10, 10, &["-p", "s1.txt", "s2.txt"]);
+    let b = Gui::launch(&dir, "sharedB", 10, 330, &[]);
     wait_until("A のタブ 2 枚", 10, || (a.tab_names().len() == 2).then_some(()));
     a.expr("execute('2tabnext | call setline(1, \"shared\") | tab split')");
     wait_until("A のタブ 3 枚", 10, || (a.tab_names() == ["s1.txt", "s2.txt", "s2.txt"]).then_some(()));
@@ -319,8 +320,8 @@ fn e2e_move_tab_shown_elsewhere_leaves_read_only_view() {
 fn e2e_move_unnamed_tab_carries_text() {
     let dir = tmpdir("unnamed");
     std::fs::write(dir.join("n.txt"), "n").unwrap();
-    let a = Gui::launch(&dir, "unA", 100, 150, &["n.txt"]);
-    let b = Gui::launch(&dir, "unB", 100, 750, &[]);
+    let a = Gui::launch(&dir, "unA", 10, 10, &["n.txt"]);
+    let b = Gui::launch(&dir, "unB", 10, 330, &[]);
     a.expr("execute('tabnew | call setline(1, [\"hello\", \"日本語\"])')");
     wait_until("A のタブ 2 枚", 10, || (a.tab_names().len() == 2).then_some(()));
     let (x, y) = tab_point(1);
@@ -340,7 +341,7 @@ fn e2e_drop_outside_opens_new_window() {
     let dir = tmpdir("outside");
     std::fs::write(dir.join("p.txt"), "p").unwrap();
     std::fs::write(dir.join("q.txt"), "q").unwrap();
-    let a = Gui::launch(&dir, "outA", 100, 150, &["-p", "p.txt", "q.txt"]);
+    let a = Gui::launch(&dir, "outA", 10, 10, &["-p", "p.txt", "q.txt"]);
     wait_until("A のタブ 2 枚", 10, || (a.tab_names().len() == 2).then_some(()));
     let before = all_windows();
     // 窓の下の外 (どの wingnvim の窓でもない所) に落とす

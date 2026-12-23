@@ -205,21 +205,22 @@ fn e2e_ini_font_linespace_and_window_size() {
     let g = Gui::launch(
         &dir,
         "font",
-        "[font]\nname = Consolas\nsize = 14\nwide = MS Gothic\nlinespace = 4\n[window]\ncolumns = 100\nlines = 30\n",
+        "[font]\nname = Consolas\nsize = 14\nwide = MS Gothic\nlinespace = 4\n[window]\ncolumns = 80\nlines = 20\n",
     );
     // ini の値が nvim のオプションにも入る (_vimrc から参照・上書きできる)
     assert_eq!(g.expr("&guifont"), "Consolas:h14");
     assert_eq!(g.expr("&guifontwide"), "MS Gothic");
     assert_eq!(g.expr("&linespace"), "4");
-    // 窓は columns × lines 文字の大きさになる (状態ファイルの 1000x500 ではない)
-    g.wait_expr("&columns", "100");
-    g.wait_expr("&lines", "30");
+    // 窓は columns × lines 文字の大きさになる (状態ファイルの 1000x500 ではない)。
+    // 小さい画面 (1024x768) にも収まる大きさにしておく: 収まらないと、窓が画面の大きさまで縮む
+    g.wait_expr("&columns", "80");
+    g.wait_expr("&lines", "20");
     // 既定では WSL の補正が入っている
     assert!(g.num("luaeval('#vim.api.nvim_get_autocmds({group = \"nvimgui_wsl\"})')") > 0);
 
     // 起動後に :set で変えると窓の中身に反映される (窓の大きさはそのまま、文字数が変わる)
     g.expr("execute('set guifont=Consolas:h7')");
-    wait_until("小さいフォントで列が増える", 5, || (g.num("&columns") > 160).then_some(()));
+    wait_until("小さいフォントで列が増える", 5, || (g.num("&columns") > 120).then_some(()));
     let rows_before = g.num("&lines");
     g.expr("execute('set linespace=20')");
     wait_until("行間を広げると行が減る", 5, || (g.num("&lines") < rows_before).then_some(()));
