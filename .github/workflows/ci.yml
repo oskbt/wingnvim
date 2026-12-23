@@ -1,4 +1,4 @@
-# push・PR ごとにビルドと単体テスト (画面に窓を出す E2E テストは除く)
+# push・PR ごとにビルド、単体テスト、画面に窓を出す E2E テスト
 name: CI
 
 on:
@@ -26,3 +26,27 @@ jobs:
       - run: nvim --version
       - run: cargo build --release
       - run: cargo test --release --bins
+      # 画面に窓を出す E2E テスト。ランナーの画面は 1024x768。
+      # テストが通っても、途中で wingnvim が異常終了していたら失敗にする (テストは窓の終了コードを見ていない。
+      # パニックの文面は wingnvim の標準エラーに出て、テストの出力に混ざる)。
+      # 出力はファイルに取る: パイプで受けると、テストが落ちて窓が残ったときに、その窓が閉じるまで終わらない
+      - name: E2E テスト
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $failed = @()
+          foreach ($t in 'e2e_config', 'e2e_relink', 'e2e_tabs', 'e2e_tray') {
+            Write-Host "::group::$t"
+            $log = Join-Path $env:RUNNER_TEMP "$t.txt"
+            cmd /c "cargo test --release --test $t -- --ignored --test-threads=1 > `"$log`" 2>&1"
+            $code = $LASTEXITCODE
+            $out = Get-Content $log -Encoding utf8
+            $out | Write-Host
+            Write-Host "::endgroup::"
+            if ($code -ne 0) { $failed += "$t (テストの失敗)" }
+            if ($out | Where-Object { $_ -match "thread 'main'.*panicked" }) { $failed += "$t (wingnvim の異常終了)" }
+          }
+          if ($failed) {
+            Write-Host "::error::$($failed -join ', ')"
+            exit 1
+          }
