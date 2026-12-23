@@ -235,12 +235,13 @@ fn e2e_ini_missing_font_and_bad_lines_warn() {
     let dir = tmpdir("cfg-bad");
     // ないフォント名は飛ばして次の候補を使う。書き間違いは Windows のダイアログで知らせる
     let g = Gui::launch(&dir, "bad", "[font]\nname = NoSuchFont123, Consolas\nsize = big\n[nope]\nx = 1\n");
-    let dlg = wait_until("書き間違いのダイアログ", 10, || common::owned_dialog(g.hwnd));
-    let text = unsafe {
+    // ダイアログの窓ができてから本文が入るまでに間があるので、本文が読めるまで待つ
+    let (dlg, text) = wait_until("書き間違いのダイアログ", 10, || {
+        let dlg = common::owned_dialog(g.hwnd)?;
         let mut buf = [0u16; 2048];
-        let n = GetDlgItemTextW(dlg, 0xFFFF, &mut buf) as usize; // MessageBox の本文
-        String::from_utf16_lossy(&buf[..n])
-    };
+        let n = unsafe { GetDlgItemTextW(dlg, 0xFFFF, &mut buf) } as usize; // MessageBox の本文
+        (n > 0).then(|| (dlg, String::from_utf16_lossy(&buf[..n])))
+    });
     assert!(text.contains("書き間違い"), "{text}");
     assert!(text.contains("bad.ini"), "設定ファイルの場所を書く: {text}");
     assert!(text.contains("3 行目") && text.contains("size = big"), "{text}");
