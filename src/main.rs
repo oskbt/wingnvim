@@ -889,6 +889,9 @@ fn main() {
         // DXGI が例外 0x87A (DXGI_ERROR_INVALID_CALL) を出して「不明なソフトウェア例外」で落ちることがある
         let app = APP.with(|a| a.borrow_mut().take());
         drop(app);
+        if msg.message == WM_QUIT && msg.wParam.0 != 0 {
+            std::process::exit(msg.wParam.0 as i32);
+        }
     }
 }
 
@@ -1193,6 +1196,67 @@ do
   -- 起動時の設定ファイルでの変更は OptionSet にならない
   vim.api.nvim_create_autocmd('VimEnter', { group = g, callback = send_pumheight })
   send_pumheight()
+end
+-- ===== クリップボードの使えない nvim (SSH で繋いだ先など) に、この窓の Windows のクリップボードを使わせる =====
+-- Windows の nvim には win32yank が付いてくるので調べない (調べるだけで起動が 0.15 秒ほど遅くなる)。
+-- ほかでも、起動を待たせないよう、繋がったあとで調べる
+if vim.fn.has('win32') == 0 then vim.schedule(function() pcall(function()
+  if vim.g.clipboard ~= nil or vim.fn['provider#clipboard#Executable']() ~= '' then return end
+  local function copy(lines, regtype)
+    local c = chans()[1]
+    if c then vim.rpcnotify(c, 'nvimgui_clipboard_set', lines, regtype) end
+  end
+  local function paste()
+    local c = chans()[1]
+    if not c then return 0 end
+    local ok, r = pcall(vim.rpcrequest, c, 'nvimgui_clipboard_get')
+    return ok and type(r) == 'table' and r or 0
+  end
+  vim.g.clipboard = { name = 'wingnvim', copy = { ['+'] = copy, ['*'] = copy }, paste = { ['+'] = paste, ['*'] = paste }, cache_enabled = 0 }
+  -- すでに「使えるものがない」と決めたあとなので、読み込み直して上の指定を使わせる
+  vim.g.loaded_clipboard_provider = nil
+  vim.cmd('runtime autoload/provider/clipboard.vim')
+end) end) end
+-- ===== 補完メニューを GUI が描くとき (ext_popupmenu) の、プレビューウィンドウへの候補の説明 ('completeopt' の preview) =====
+do
+  local function external()
+    for _, ui in ipairs(vim.api.nvim_list_uis()) do if ui.ext_popupmenu then return true end end
+    return false
+  end
+  local function show(info)
+    local win
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if vim.wo[w].previewwindow then win = w end
+    end
+    local lines = vim.split(info, '\n', { plain = true })
+    if not win then
+      local buf = vim.api.nvim_create_buf(false, true)
+      vim.bo[buf].bufhidden = 'wipe'
+      win = vim.api.nvim_open_win(buf, false, { split = 'above', win = 0, height = math.max(1, math.min(#lines, vim.o.previewheight)) })
+      vim.wo[win].previewwindow = true
+    end
+    local buf = vim.api.nvim_win_get_buf(win)
+    if vim.bo[buf].buftype ~= 'nofile' then return end
+    vim.bo[buf].modifiable = true
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = false
+    pcall(vim.api.nvim_win_set_height, win, math.max(1, math.min(#lines, vim.o.previewheight)))
+    -- 窓が開いて語の行が動いても、nvim はメニューの場所を知らせ直さない。行を自分で知らせる
+    vim.cmd('redraw')
+    local pos = vim.fn.screenpos(0, vim.fn.line('.'), vim.fn.col('.'))
+    if pos.row > 0 then tell('nvimgui_pum_row', pos.row - 1) end
+  end
+  vim.api.nvim_create_autocmd('CompleteChanged', { group = vim.api.nvim_create_augroup('nvimgui_pum_preview', {}), callback = function()
+    if not external() then return end
+    local cot = vim.bo.completeopt ~= '' and vim.bo.completeopt or vim.o.completeopt
+    local opts = vim.split(cot, ',', { plain = true })
+    if not vim.tbl_contains(opts, 'preview') or vim.tbl_contains(opts, 'popup') then return end
+    local info = (vim.v.event.completed_item or {}).info
+    if type(info) ~= 'string' or info == '' then return end
+    vim.schedule(function()
+      if vim.fn.pumvisible() == 1 then pcall(show, info) end
+    end)
+  end })
 end
 -- ===== 補完メニューを GUI が描くとき (ext_popupmenu) の、候補の説明 =====
 -- nvim はこのとき説明の窓を自分では出さない。'completeopt' に popup があれば、nvim の説明の窓を出させて、
@@ -3015,6 +3079,23 @@ impl App {
                         };
                         need_paint = true;
                     }
+                    if name == "nvimgui_pum_row" {
+                        if let Some(row) = args.first().and_then(|v| v.as_u64()) {
+                            self.grid.move_pum(row as usize);
+                            need_paint = true;
+                        }
+                    }
+                    if name == "nvimgui_clipboard_set" {
+                        // クリップボードのない nvim (SSH で繋いだ先など) が、"+ へ入れた
+                        let lines: Vec<&str> = args.first().and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+                        let kind = args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        // 行単位のときは、nvim が最後に空の行を付けてくる (つなぐと、末尾が改行になる)
+                        let text = lines.join("\n");
+                        self.set_clipboard(&text.replace('\n', "\r\n"));
+                        if let Ok(mut last) = rpc::LAST_COPY.lock() {
+                            *last = Some((text, kind));
+                        }
+                    }
                     if name == "nvimgui_pumheight" {
                         self.grid.pum_height = args.first().and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                     }
@@ -3158,7 +3239,8 @@ impl App {
                     if !self.standby {
                         self.save_state();
                     }
-                    PostQuitMessage(0);
+                    // :cquit などの終了コードは、この窓のプロセスの終了コードにする
+                    PostQuitMessage(self.grid.exit_status.unwrap_or(0));
                 },
             }
         }
@@ -3578,11 +3660,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     a.sel = None;
                     a.redraw();
                 }
-                // コマンドラインモード中、または Shift 付きの左ドラッグは画面の文字選択 (nvim には送らない)
-                let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                 let cell = a.cell_at(x, y);
+                // Ctrl を押しながらリンク (extmark の url) をクリックしたら、既定のブラウザーで開く
+                if msg == WM_LBUTTONDOWN && GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                    if let Some(url) = a.grid.url_at(cell.0, cell.1).map(str::to_string) {
+                        log(&format!("open url: {url}"));
+                        if std::env::var_os("NVIMGUI_NO_OPEN").is_none() {
+                            let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+                            windows::Win32::UI::Shell::ShellExecuteW(hwnd, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL);
+                        }
+                        return;
+                    }
+                }
+                // コマンドラインモード中、Shift 付き、'mouse' が無効なときの左ドラッグは、画面の文字選択 (nvim には送らない)
+                let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                 let on_msg_row = cell.0 >= a.grid.rows as i64 - 1;
-                if msg == WM_LBUTTONDOWN && (a.in_cmdline_mode() || shift || on_msg_row) {
+                if msg == WM_LBUTTONDOWN && (a.in_cmdline_mode() || shift || on_msg_row || !a.grid.mouse_on) {
                     a.sel = Some((cell, cell, true));
                     SetCapture(hwnd);
                     a.redraw();

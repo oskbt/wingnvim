@@ -34,6 +34,12 @@ pub struct HlAttr {
     pub blink: bool,
     /// このハイライトだけのフォント (nvim_set_hl の font。Neovim 0.13 以降)
     pub font: Option<String>,
+    /// 隠す文字 (文字を描かない)
+    pub conceal: bool,
+    /// 透け具合 (0〜100)。100 のハイライトをカーソルに使うと、カーソルを描かない
+    pub blend: Option<u8>,
+    /// この範囲のリンク先 (extmark の url)
+    pub url: Option<String>,
 }
 
 /// ハイライトの font の値 ('guifont' と同じ書き方) から、フォントの名前と、太字 (:b)・斜体 (:i) の指定を取り出す。
@@ -112,6 +118,10 @@ pub struct Grid {
     pub mode_idx: usize,
     pub mode_name: String,
     pub busy: bool,
+    /// 'mouse' が、いまのモードで有効か (無効なら、ドラッグは画面の文字の選択にする)
+    pub mouse_on: bool,
+    /// nvim が、エラーの終了コードで終わると知らせてきた (:cquit)
+    pub exit_status: Option<i32>,
     /// 点滅で消えているあいだ
     pub cursor_hidden: bool,
     /// 'mousehide': 文字を打っているあいだ、マウスのポインターを隠す
@@ -139,6 +149,8 @@ pub struct Grid {
     pub pum: Option<Pum>,
     /// 補完メニューの位置や大きさが変わった (GUI が nvim に知らせたら下ろす)
     pub pum_moved: bool,
+    /// nvim が知らせてきた、補完している語の場所 (行, 桁)
+    pub pum_anchor: (usize, usize),
     /// 補完メニューの候補の説明の窓 (nvim のフロート) がある場所 (行, 桁, 幅, 高さ)。GUI が浮き出しとして描き直す
     pub pum_info: Option<(usize, usize, usize, usize)>,
     /// 'pumheight' (補完メニューに一度に並べる数の上限。0 なら入るだけ)
@@ -260,6 +272,8 @@ impl Default for Grid {
             mode_idx: 0,
             mode_name: String::new(),
             busy: false,
+            mouse_on: true,
+            exit_status: None,
             cursor_hidden: false,
             mousehide: false,
             bell: None,
@@ -277,6 +291,7 @@ impl Default for Grid {
             suspend: false,
             blink_off: false,
             pum_moved: false,
+            pum_anchor: (0, 0),
             dirty: false,
             tabs: Vec::new(),
             curtab: Value::Nil,
@@ -379,6 +394,9 @@ impl Grid {
                             h.overline = b("overline");
                             h.dim = b("dim");
                             h.blink = b("blink");
+                            h.conceal = b("conceal");
+                            h.blend = map_get(m, "blend").and_then(|v| v.as_u64()).map(|v| v.min(100) as u8);
+                            h.url = map_get(m, "url").and_then(|v| v.as_str()).map(str::to_string);
                             if let Some((name, bold, italic)) = map_get(m, "font").and_then(|v| v.as_str()).and_then(parse_hl_font) {
                                 h.font = Some(name);
                                 h.bold |= bold;
@@ -454,6 +472,9 @@ impl Grid {
                         self.dirty = true;
                     }
                     "busy_start" => self.busy = true,
+                    "mouse_on" => self.mouse_on = true,
+                    "mouse_off" => self.mouse_on = false,
+                    "error_exit" => self.exit_status = a.first().and_then(|v| v.as_i64()).map(|v| v as i32),
                     "busy_stop" => self.busy = false,
                     "set_title" => self.title = Some(a[0].as_str().unwrap_or("").to_string()),
                     "option_set" => {
@@ -489,6 +510,7 @@ impl Grid {
                         let items = a.first().and_then(|v| v.as_array()).map(|l| l.iter().map(|v| PumItem { word: text(v, 0), kind: text(v, 1), menu: text(v, 2) }).collect()).unwrap_or_default();
                         let at = |i: usize| a.get(i).and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
                         let selected = a.get(1).and_then(|v| v.as_i64()).unwrap_or(-1);
+                        self.pum_anchor = (at(2), at(3));
                         self.pum = Some(Pum::place(items, selected, at(2), at(3), self.rows, self.cols, self.pum_height));
                         self.pum_moved = true;
                         self.dirty = true;
@@ -557,6 +579,27 @@ impl Grid {
         self.dirty = true;
     }
 
+    /// 補完している語の行が動いた (プレビューウィンドウが開いたなど)。nvim は知らせ直さないので、メニューを置き直す
+    pub fn move_pum(&mut self, row: usize) {
+        if row == self.pum_anchor.0 {
+            return;
+        }
+        if let Some(old) = self.pum.take() {
+            self.pum_anchor.0 = row;
+            let mut p = Pum::place(old.items, old.selected, row, self.pum_anchor.1, self.rows, self.cols, self.pum_height);
+            p.reveal();
+            self.pum = Some(p);
+            self.pum_moved = true;
+            self.dirty = true;
+        }
+    }
+
+    /// (行, 桁) の文字に付いているリンク先。開くのは http と https だけ
+    pub fn url_at(&self, row: i64, col: i64) -> Option<&str> {
+        let cell = self.cells.get(usize::try_from(row).ok()?)?.get(usize::try_from(col).ok()?)?;
+        self.hl.get(&cell.hl)?.url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+    }
+
     /// 画面に、点滅する文字 (ハイライトの blink) があるか
     pub fn has_blink_text(&self) -> bool {
         self.hl.values().any(|h| h.blink) && self.cells.iter().flatten().any(|c| c.hl != 0 && self.hl.get(&c.hl).is_some_and(|h| h.blink))
@@ -580,8 +623,8 @@ impl Grid {
             fg = Rgb(mix(16) << 16 | mix(8) << 8 | mix(0));
         }
         let sp = a.sp.unwrap_or(fg);
-        if a.blink && self.blink_off {
-            // 点滅の「消えている」あいだ。文字だけを消し、下線などは残す
+        if a.conceal || (a.blink && self.blink_off) {
+            // 隠す文字と、点滅の「消えている」あいだ。文字だけを消し、下線などは残す
             fg = bg;
         }
         (fg, bg, sp, a)
@@ -681,6 +724,12 @@ mod tests {
         // 語 6 桁 (word10 など)・種類 1 桁・説明 4 桁 (全角 2 文字) と、余白・列の間・スクロールバー
         assert_eq!((p.widths, p.width), ([6, 1, 4], 2 + 6 + 2 + 5 + 1));
         assert!(g.pum_moved);
+        // 語の行が動いたら、同じ中身のまま置き直す
+        let before = g.pum.clone();
+        g.move_pum(6);
+        assert_eq!((g.pum.as_ref().unwrap().row, g.pum.as_ref().unwrap().col, g.pum.as_ref().unwrap().items.len()), (7, 9, 30));
+        g.move_pum(3);
+        assert_eq!(g.pum, before);
         assert_eq!(p.item_at(4, 9), Some(0));
         assert_eq!(p.item_at(3, 9), None);
         assert!(g.is_pmenu(5, 12) && !g.is_pmenu(5, 40));
@@ -806,6 +855,14 @@ mod tests {
             def(13, &[("standout", on.clone()), ("foreground", Value::from(1)), ("background", Value::from(2))]),
             def(14, &[("dim", on.clone()), ("overline", on), ("foreground", Value::from(0xffffff)), ("background", Value::from(0x000000))]),
         ]);
+        // conceal は文字を消す。url は http と https だけを返す
+        g.apply_redraw(&[def(18, &[("conceal", Value::from(true)), ("foreground", Value::from(0xffffff)), ("background", Value::from(0x112233))]), def(19, &[("url", Value::from("https://example.com/a")), ("blend", Value::from(100))]), def(20, &[("url", Value::from("file:///c:/x"))])]);
+        assert_eq!(g.colors(18).0, Rgb(0x112233));
+        assert_eq!((g.attr(19).blend, g.attr(19).url.as_deref()), (Some(100), Some("https://example.com/a")));
+        g.apply_redraw(&[ev("grid_resize", vec![Value::from(1), Value::from(10), Value::from(3)])]);
+        g.cells[0][0].hl = 19;
+        g.cells[0][1].hl = 20;
+        assert_eq!((g.url_at(0, 0), g.url_at(0, 1), g.url_at(0, 2), g.url_at(-1, 0)), (Some("https://example.com/a"), None, None, None));
         // font は名前だけを取り出し、:b と :i は太字・斜体にする
         g.apply_redraw(&[def(16, &[("font", Value::from("Courier_New:h10:b"))]), def(17, &[("font", Value::from("Times New Roman,Consolas"))])]);
         assert_eq!((g.attr(16).font.as_deref(), g.attr(16).bold, g.attr(16).italic), (Some("Courier New"), true, false));

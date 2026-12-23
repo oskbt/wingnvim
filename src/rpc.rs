@@ -178,8 +178,60 @@ fn write(to: &Writer, v: &Value) {
 
 /// nvim からの依頼への返事。nvimgui_sync は「ここまで届いた」と返すだけ (SETUP_LUA)
 fn reply(id: &Value, method: &str) -> Value {
-    let err = if method == "nvimgui_sync" { Value::Nil } else { Value::from(format!("unknown method: {method}")) };
-    Value::Array(vec![Value::from(1), id.clone(), err, Value::Nil])
+    let (err, result) = match method {
+        "nvimgui_sync" => (Value::Nil, Value::Nil),
+        // クリップボードのない nvim (SSH で繋いだ先など) が、"+ の中身を尋ねてきた
+        "nvimgui_clipboard_get" => (Value::Nil, clipboard_reply(clipboard_text())),
+        _ => (Value::from(format!("unknown method: {method}")), Value::Nil),
+    };
+    Value::Array(vec![Value::from(1), id.clone(), err, result])
+}
+
+/// この窓が nvim に頼まれてクリップボードへ入れた文字と、その種類 (v・V・ブロック)。
+/// クリップボードがそのままなら、貼り付けのときに同じ種類を返す
+pub static LAST_COPY: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// nvim のクリップボードの読み取りへの返事: [行の並び, 種類]。種類が分からなければ空で、nvim が決める
+fn clipboard_reply(text: Option<String>) -> Value {
+    let text = text.unwrap_or_default().replace("\r\n", "\n");
+    let kind = LAST_COPY.lock().ok().and_then(|l| l.as_ref().filter(|(t, _)| *t == text).map(|(_, k)| k.clone())).unwrap_or_default();
+    Value::Array(vec![Value::Array(text.split('\n').map(Value::from).collect()), Value::from(kind)])
+}
+
+/// クリップボードの文字 (CF_UNICODETEXT)
+fn clipboard_text() -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    unsafe {
+        // ほかのアプリが開いている最中なら、少し待ってやり直す
+        let mut opened = false;
+        for _ in 0..10 {
+            if OpenClipboard(None).is_ok() {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !opened {
+            return None;
+        }
+        let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| {
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let max = GlobalSize(g) / 2;
+            let n = (0..max).take_while(|i| *p.add(*i) != 0).count();
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+            let _ = GlobalUnlock(g);
+            Some(s)
+        });
+        let _ = CloseClipboard();
+        text
+    }
 }
 
 fn reader(stdout: impl Read, tx: Sender<Msg>, stdin: Writer) {

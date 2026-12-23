@@ -737,7 +737,9 @@ impl Renderer {
 
             // カーソル
             let (crow, ccol) = grid.cursor;
-            if !grid.busy && !grid.cursor_hidden && crow < grid.rows && ccol < grid.cols && preedit.is_empty() {
+            // ハイライトの blend が 100 のカーソルは、見えないカーソル (プラグインがカーソルを隠すのに使う)
+            let clear = grid.current_mode().map(|m| m.attr_id).filter(|id| *id != 0).is_some_and(|id| grid.attr(id).blend == Some(100));
+            if !grid.busy && !grid.cursor_hidden && !clear && crow < grid.rows && ccol < grid.cols && preedit.is_empty() {
                 let cell = &grid.cells[crow][ccol];
                 let mode = grid.current_mode();
                 let shape = mode.map(|m| m.shape.as_str()).unwrap_or("block");
