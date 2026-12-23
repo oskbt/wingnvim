@@ -408,8 +408,10 @@ fn wheel_adds_up_small_moves() {
     assert_eq!((wheel_notches(&mut rest, 100), wheel_notches(&mut rest, -100), wheel_notches(&mut rest, -20)), (0, 0, -1));
 }
 
+/// プロセスの終了処理で APP が片づいたあとに窓へメッセージが届くことがある。そのときは何もしない
+/// (APP.with だとパニックになり、ウィンドウプロシージャの中なのでそのまま異常終了する)
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|a| a.borrow_mut().as_mut().map(f))
+    APP.try_with(|a| a.borrow_mut().as_mut().map(f)).ok().flatten()
 }
 
 /// WM_COPYDATA の識別子 (別プロセスからファイル一覧を受け取る)
@@ -996,6 +998,8 @@ fn main() {
         // DXGI が例外 0x87A (DXGI_ERROR_INVALID_CALL) を出して「不明なソフトウェア例外」で落ちることがある
         let app = APP.with(|a| a.borrow_mut().take());
         drop(app);
+        // 窓も、ここで壊す。残したまま終わると、終了処理の途中で窓にメッセージが届くことがある
+        let _ = DestroyWindow(hwnd);
         if msg.message == WM_QUIT && msg.wParam.0 != 0 {
             std::process::exit(msg.wParam.0 as i32);
         }
