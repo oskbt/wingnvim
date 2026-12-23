@@ -181,7 +181,7 @@ fn reply(id: &Value, method: &str) -> Value {
     let (err, result) = match method {
         "nvimgui_sync" => (Value::Nil, Value::Nil),
         // クリップボードのない nvim (SSH で繋いだ先など) が、"+ の中身を尋ねてきた
-        "nvimgui_clipboard_get" => (Value::Nil, clipboard_reply(clipboard_text())),
+        "nvimgui_clipboard_get" => (Value::Nil, pending_reply().unwrap_or_else(|| clipboard_reply(clipboard_text()))),
         _ => (Value::from(format!("unknown method: {method}")), Value::Nil),
     };
     Value::Array(vec![Value::from(1), id.clone(), err, result])
@@ -190,6 +190,23 @@ fn reply(id: &Value, method: &str) -> Value {
 /// この窓が nvim に頼まれてクリップボードへ入れた文字と、その種類 (v・V・ブロック)。
 /// クリップボードがそのままなら、貼り付けのときに同じ種類を返す
 pub static LAST_COPY: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// nvim が "+ へ入れたが、まだ窓がクリップボードへ書いていない文字と種類。
+/// 書くのは窓のスレッドなので、書く前に nvim が読みに来たら (コピーしてすぐ貼り付けるマクロなど)、これを返す
+pub static PENDING_COPY: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// nvimgui_clipboard_set の引数から、クリップボードへ入れる文字 (改行は \n) と種類を取り出す
+pub fn copy_args(args: &[Value]) -> (String, String) {
+    let lines: Vec<&str> = args.first().and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+    // 行単位のときは、nvim が最後に空の行を付けてくる (つなぐと、末尾が改行になる)
+    (lines.join("\n"), args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string())
+}
+
+/// まだクリップボードへ書いていないコピーがあれば、それを返事にする
+fn pending_reply() -> Option<Value> {
+    let (text, kind) = PENDING_COPY.lock().ok()?.clone()?;
+    Some(Value::Array(vec![Value::Array(text.split('\n').map(Value::from).collect()), Value::from(kind)]))
+}
 
 /// nvim のクリップボードの読み取りへの返事: [行の並び, 種類]。種類が分からなければ空で、nvim が決める
 fn clipboard_reply(text: Option<String>) -> Value {
@@ -269,6 +286,12 @@ fn reader(stdout: impl Read, tx: Sender<Msg>, stdin: Writer) {
                     Value::Array(p) => p.clone(),
                     _ => vec![],
                 };
+                if name == "nvimgui_clipboard_set" {
+                    // 届いた順を保つため、読み取りのスレッドで先に覚えておく (すぐあとの読み取りに、これを返す)
+                    if let Ok(mut p) = PENDING_COPY.lock() {
+                        *p = Some(copy_args(&params));
+                    }
+                }
                 if name == "redraw" {
                     let _ = tx.send(Msg::Redraw(params));
                 } else {
@@ -311,6 +334,28 @@ mod tests {
         };
         rpc.notify("nvim_command", vec![Value::from("qa!")]);
         assert_eq!(got, Ok(Value::Array(vec![Value::from(true), Value::from(false)])));
+    }
+
+    /// "+ へコピーしてすぐ読むと、窓がクリップボードへ書く前でも、いまコピーしたものが返る
+    #[test]
+    fn paste_right_after_copy_returns_what_was_copied() {
+        let args: Vec<String> = ["--clean", "-n", "--headless"].map(String::from).to_vec();
+        let rpc = Rpc::spawn("nvim", &args).unwrap();
+        let lua = "local c = vim.api.nvim_list_chans()[1].id
+            vim.rpcnotify(c, 'nvimgui_clipboard_set', { 'copied just now', '' }, 'V')
+            local _, r = pcall(vim.rpcrequest, c, 'nvimgui_clipboard_get')
+            return r";
+        let id = rpc.request("nvim_exec_lua", vec![Value::from(lua), Value::Array(vec![])]);
+        let got = loop {
+            match rpc.rx.recv_timeout(std::time::Duration::from_secs(20)).expect("返事が来ない") {
+                Msg::Response(i, r) if i == id => break r,
+                Msg::Exit => panic!("nvim が終わった"),
+                _ => {}
+            }
+        };
+        rpc.notify("nvim_command", vec![Value::from("qa!")]);
+        *PENDING_COPY.lock().unwrap() = None;
+        assert_eq!(got, Ok(Value::Array(vec![Value::Array(vec![Value::from("copied just now"), Value::from("")]), Value::from("V")])));
     }
 
     /// GUI が読むのを遅れていても、:connect の知らせは届く (0.13 は送った直後に終了処理へ進み、書きかけを捨てる)

@@ -611,6 +611,19 @@ impl Grid {
     }
 
     /// (行, 桁) の文字に付いているリンク先。開くのは http と https だけ
+    /// 候補の説明の枠 (メニューの手前に描く) の上か
+    pub fn on_pum_info(&self, row: i64, col: i64) -> bool {
+        self.pum.is_some() && self.pum_info.is_some_and(|(r, c, w, h)| (r as i64..(r + h) as i64).contains(&row) && (c as i64..(c + w) as i64).contains(&col))
+    }
+
+    /// 自前で描いた補完メニューの、その位置の項目。候補の説明の枠が手前に重なっているところは、項目として扱わない
+    pub fn pum_item_at(&self, row: i64, col: i64) -> Option<usize> {
+        if self.on_pum_info(row, col) {
+            return None;
+        }
+        self.pum.as_ref().and_then(|p| p.item_at(row, col))
+    }
+
     pub fn url_at(&self, row: i64, col: i64) -> Option<&str> {
         let cell = self.cells.get(usize::try_from(row).ok()?)?.get(usize::try_from(col).ok()?)?;
         self.hl.get(&cell.hl)?.url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://"))
@@ -733,6 +746,27 @@ mod tests {
     fn pum_show(n: usize, selected: i64, row: i64, col: i64) -> Value {
         let items: Vec<Value> = (0..n).map(|i| pum_item(&format!("word{i}"), "f", "説明")).collect();
         ev("popupmenu_show", vec![Value::Array(items), Value::from(selected), Value::from(row), Value::from(col), Value::from(1)])
+    }
+
+    /// 候補の説明の枠は、メニューの手前に重なることがある。その上は、裏の候補として扱わない
+    #[test]
+    fn description_over_the_menu_hides_the_items_behind_it() {
+        let mut g = Grid::new();
+        g.apply_redraw(&[ev("grid_resize", vec![Value::from(1), Value::from(80), Value::from(24)])]);
+        g.apply_redraw(&[pum_show(5, -1, 3, 10)]);
+        let p = g.pum.clone().unwrap();
+        let (row, col) = (p.row as i64, p.col as i64);
+        assert_eq!(g.pum_item_at(row, col), Some(0));
+        // 説明の枠が、メニューの右半分に重なった
+        g.pum_info = Some((p.row, p.col + p.width / 2, p.width, 3));
+        let right = col + p.width as i64 - 1;
+        assert!(g.on_pum_info(row, right));
+        assert_eq!((g.pum_item_at(row, col), g.pum_item_at(row, right), p.item_at(row, right)), (Some(0), None, Some(0)));
+        // 枠の外 (下の行) は、今までどおり候補
+        assert_eq!(g.pum_item_at(row + 3, right), Some(3));
+        // メニューが消えたら、枠の上でもない
+        g.pum = None;
+        assert!(!g.on_pum_info(row, right));
     }
 
     #[test]

@@ -261,8 +261,6 @@ struct App {
     hide_since: Option<std::time::Instant>,
     /// 全画面表示のあいだ: 全画面にする前の窓の位置と大きさ
     fullscreen: Option<WINDOWPLACEMENT>,
-    /// 'mousefocus' で、最後にマウスで選んだ分割
-    hover_win: i64,
     /// タスクバーのボタンに進み具合を出す口 (最初に使うときに作る)
     taskbar: Option<windows::Win32::UI::Shell::ITaskbarList3>,
     last_mouse_cell: (i64, i64),
@@ -901,7 +899,6 @@ fn main() {
                 cellw_key: None,
                 hide_since: None,
                 fullscreen: None,
-                hover_win: 0,
                 taskbar: None,
                 last_mouse_cell: (-1, -1),
                 wheel_rest: [0, 0],
@@ -1303,20 +1300,26 @@ do
     for _, ui in ipairs(vim.api.nvim_list_uis()) do if ui.ext_popupmenu then return true end end
     return false
   end
+  -- 説明を入れるバッファ。書き換えるのは、ここで作ったこのバッファだけ (ほかのプラグインのプレビューの中身には触れない)
+  local own
   local function show(info)
     local win
     for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
       if vim.wo[w].previewwindow then win = w end
     end
     local lines = vim.split(info, '\n', { plain = true })
+    if not (own and vim.api.nvim_buf_is_valid(own)) then
+      own = vim.api.nvim_create_buf(false, true)
+      vim.bo[own].bufhidden = 'wipe'
+    end
+    local buf = own
     if not win then
-      local buf = vim.api.nvim_create_buf(false, true)
-      vim.bo[buf].bufhidden = 'wipe'
       win = vim.api.nvim_open_win(buf, false, { split = 'above', win = 0, height = math.max(1, math.min(#lines, vim.o.previewheight)) })
       vim.wo[win].previewwindow = true
+    elseif vim.api.nvim_win_get_buf(win) ~= buf then
+      -- プレビューウィンドウにほかのバッファが出ていたら、nvim と同じく、窓だけ借りて説明のバッファに替える
+      vim.api.nvim_win_set_buf(win, buf)
     end
-    local buf = vim.api.nvim_win_get_buf(win)
-    if vim.bo[buf].buftype ~= 'nofile' then return end
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.bo[buf].modifiable = false
@@ -1957,6 +1960,18 @@ impl App {
         self.unhide("relinked");
         self.grid = self.grid.for_new_server();
         self.wins.clear();
+        // 前の nvim についての覚え書きを捨てる: ホイールの残り、未保存の印、タスクバーの進み具合
+        self.wheel_rest = [0, 0];
+        self.unsaved = false;
+        if let Ok(mut p) = rpc::PENDING_COPY.lock() {
+            *p = None;
+        }
+        unsafe {
+            let _ = windows::Win32::System::Shutdown::ShutdownBlockReasonDestroy(self.hwnd);
+        }
+        if self.taskbar.is_some() {
+            self.show_progress(-2);
+        }
         self.drag = None;
         self.drag_pending = None;
         self.drag_want = None;
@@ -3248,13 +3263,16 @@ impl App {
                     }
                     if name == "nvimgui_clipboard_set" {
                         // クリップボードのない nvim (SSH で繋いだ先など) が、"+ へ入れた
-                        let lines: Vec<&str> = args.first().and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
-                        let kind = args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        // 行単位のときは、nvim が最後に空の行を付けてくる (つなぐと、末尾が改行になる)
-                        let text = lines.join("\n");
-                        self.set_clipboard(&text.replace('\n', "\r\n"));
+                        let copy = rpc::copy_args(&args);
+                        self.set_clipboard(&copy.0.replace('\n', "\r\n"));
                         if let Ok(mut last) = rpc::LAST_COPY.lock() {
-                            *last = Some((text, kind));
+                            *last = Some(copy.clone());
+                        }
+                        // 書き終えたので、読み取りはクリップボードから返せる (そのあいだに次のコピーが届いていたら、それは残す)
+                        if let Ok(mut p) = rpc::PENDING_COPY.lock() {
+                            if p.as_ref() == Some(&copy) {
+                                *p = None;
+                            }
                         }
                     }
                     if name == "nvimgui_pumheight" {
@@ -3788,7 +3806,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 // 自前で描いた補完メニューの上: 左クリックでその項目に決める。ほかのボタンは何もしない
                 let (row, col) = a.cell_at(x, y);
-                if let Some(i) = a.grid.pum.as_ref().and_then(|p| p.item_at(row, col)) {
+                // 候補の説明の枠の上のクリックは、何もしない (裏に重なった候補を決めない)
+                if a.grid.on_pum_info(row, col) {
+                    return;
+                }
+                if let Some(i) = a.grid.pum_item_at(row, col) {
                     if msg == WM_LBUTTONDOWN {
                         a.rpc.notify("nvim_select_popupmenu_item", vec![Value::from(i as i64), Value::from(true), Value::from(true), Value::Map(vec![])]);
                     }
@@ -3969,7 +3991,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let at = ((x as i64) << 32) | (y as i64 & 0xffff_ffff);
                     let moved = LAST.swap(at, std::sync::atomic::Ordering::Relaxed) != at;
                     let (row, col) = a.cell_at(x, y);
-                    if let Some((i, sel)) = a.grid.pum.as_ref().and_then(|p| p.item_at(row, col).map(|i| (i, p.selected))) {
+                    if a.grid.on_pum_info(row, col) {
+                        return;
+                    }
+                    if let Some((i, sel)) = a.grid.pum_item_at(row, col).zip(a.grid.pum.as_ref().map(|p| p.selected)) {
                         if moved && sel != i as i64 && a.tab_drag.is_none() && a.drag.is_none() && a.sep_press.is_none() {
                             a.rpc.notify("nvim_select_popupmenu_item", vec![Value::from(i as i64), Value::from(false), Value::from(false), Value::Map(vec![])]);
                         }
@@ -4058,9 +4083,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         // 'mousefocus': マウスが別の分割に入ったら、そこをいまのウィンドウにする
                         if a.grid.mousefocus && a.grid.pum.is_none() {
                             let hit = a.wins.iter().find(|w| row >= w.row && row < w.row + w.height && col >= w.col && col < w.col + w.width).map(|w| w.id);
-                            if let Some(id) = hit.filter(|id| *id != a.hover_win) {
-                                a.hover_win = id;
-                                a.rpc.notify("nvim_set_current_win", vec![Value::from(id)]);
+                            // いまのウィンドウかどうかは nvim に確かめる (キーで別の分割へ移ったあとでも、乗せた分割へ移る)
+                            if let Some(id) = hit {
+                                a.rpc.notify(
+                                    "nvim_exec_lua",
+                                    vec![Value::from("local w = ... if vim.api.nvim_win_is_valid(w) and vim.api.nvim_get_current_win() ~= w then pcall(vim.api.nvim_set_current_win, w) end"), Value::Array(vec![Value::from(id)])],
+                                );
                             }
                         }
                         // 'mousemoveevent' が入っていれば、どこでも知らせる (<MouseMove> に割り当てたプラグインが使う)
@@ -4101,7 +4129,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return;
                 }
                 // 自前で描いた補完メニューの上では、メニューの中身を送る
-                if let Some(p) = a.grid.pum.as_mut().filter(|p| p.item_at(row, col).is_some()) {
+                let on_item = a.grid.pum_item_at(row, col).is_some();
+                if let Some(p) = a.grid.pum.as_mut().filter(|_| on_item) {
                     if msg == WM_MOUSEWHEEL {
                         p.scroll(-3 * notches as i64);
                         a.redraw();
