@@ -117,6 +117,9 @@ windows_shortcuts = true         ; make Ctrl+C / Ctrl+V etc. behave as in Window
 [ime]
 off_in_normal = true             ; turn the IME off when you go back to Normal mode (default true)
 
+[popupmenu]
+native = true                    ; draw the completion menu as a rounded popup; false lets Neovim draw it in the grid
+
 [wsl]
 fix = true                       ; WSL file fixes (default true)
 

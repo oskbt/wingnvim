@@ -118,7 +118,97 @@ pub struct Grid {
     pub msgsep_hl: Option<u64>,
     /// 別の nvim に繋ぎ替える指示 (:restart / :connect)。GUI が取り出して処理する
     pub relink: Option<Relink>,
+    /// ext_popupmenu: 補完メニュー (GUI が自前で描く)
+    pub pum: Option<Pum>,
+    /// 補完メニューの位置や大きさが変わった (GUI が nvim に知らせたら下ろす)
+    pub pum_moved: bool,
     pub dirty: bool,
+}
+
+/// 補完メニューの 1 項目
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PumItem {
+    pub word: String,
+    pub kind: String,
+    pub menu: String,
+}
+
+/// 補完メニュー。位置と大きさは文字のマス目で持つ (row・col は画面の左上から)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pum {
+    pub items: Vec<PumItem>,
+    /// 選ばれている項目。なければ -1
+    pub selected: i64,
+    /// 枠の左上と大きさ
+    pub row: usize,
+    pub col: usize,
+    pub width: usize,
+    pub height: usize,
+    /// いちばん上に見えている項目
+    pub top: usize,
+    /// 語・種類・説明の列の幅
+    pub widths: [usize; 3],
+}
+
+/// 補完メニューに一度に並べる項目の上限
+pub const PUM_MAX_ROWS: usize = 15;
+
+/// 文字列が占める桁数のおおよそ (全角は 2 桁)
+pub fn text_cells(s: &str) -> usize {
+    s.chars()
+        .map(|c| match c as u32 {
+            0..=0x1f | 0x300..=0x36f | 0x200b..=0x200f | 0xfe00..=0xfe0f => 0,
+            0x1100..=0x115f | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe30..=0xfe4f | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x1f300..=0x1faff | 0x20000..=0x3fffd => 2,
+            _ => 1,
+        })
+        .sum()
+}
+
+impl Pum {
+    /// 項目と、nvim が知らせた基準の位置 (語の先頭の行と桁) から、枠の置き場所を決める。
+    /// 下に入るだけの行があれば下、なければ広いほうに出す。いちばん下の行 (コマンドライン) には重ねない
+    pub fn place(items: Vec<PumItem>, selected: i64, row: usize, col: usize, rows: usize, cols: usize) -> Pum {
+        let col_w = |f: fn(&PumItem) -> &str| items.iter().map(|i| text_cells(f(i))).max().unwrap_or(0);
+        let widths = [col_w(|i| &i.word), col_w(|i| &i.kind), col_w(|i| &i.menu)];
+        // 左右に 1 桁ずつの余白、列の間に 1 桁、右にスクロールバーの 1 桁
+        let want = 2 + widths[0] + widths[1..].iter().filter(|w| **w > 0).map(|w| w + 1).sum::<usize>();
+        let n = items.len().min(PUM_MAX_ROWS);
+        let below = rows.saturating_sub(row + 2);
+        let above = row;
+        let (top_row, height) = if below >= n.min(5) || below >= above { (row + 1, n.min(below)) } else { (row - n.min(above), n.min(above)) };
+        let width = (want + (items.len() > height) as usize).max(10).min(cols.max(1));
+        // 語が打った文字と揃うよう、余白のぶん左から始める。右にはみ出すなら左へ寄せる
+        let left = col.saturating_sub(1).min(cols.saturating_sub(width));
+        let mut p = Pum { items, selected, row: top_row, col: left, width, height, top: 0, widths };
+        p.reveal();
+        p
+    }
+
+    /// 選ばれている項目が見えるよう、見えている範囲をずらす
+    pub fn reveal(&mut self) {
+        let last = self.items.len().saturating_sub(self.height);
+        self.top = self.top.min(last);
+        if self.selected >= 0 {
+            let s = self.selected as usize;
+            if s < self.top {
+                self.top = s;
+            } else if self.height > 0 && s >= self.top + self.height {
+                self.top = s + 1 - self.height;
+            }
+        }
+    }
+
+    /// 見えている範囲を n 項目ずらす (ホイール)
+    pub fn scroll(&mut self, n: i64) {
+        let last = self.items.len().saturating_sub(self.height) as i64;
+        self.top = (self.top as i64 + n).clamp(0, last) as usize;
+    }
+
+    /// (row, col) が枠の中なら、そこにある項目の番号
+    pub fn item_at(&self, row: i64, col: i64) -> Option<usize> {
+        let (r, c) = (row - self.row as i64, col - self.col as i64);
+        ((0..self.height as i64).contains(&r) && (0..self.width as i64).contains(&c)).then(|| self.top + r as usize).filter(|i| *i < self.items.len())
+    }
 }
 
 /// 繋ぎ替えの指示
@@ -156,6 +246,8 @@ impl Default for Grid {
             pmenu_hl: HashMap::new(),
             msgsep_hl: None,
             relink: None,
+            pum: None,
+            pum_moved: false,
             dirty: false,
             tabs: Vec::new(),
             curtab: Value::Nil,
@@ -354,6 +446,26 @@ impl Grid {
                         }
                         self.dirty = true;
                     }
+                    "popupmenu_show" => {
+                        let text = |v: &Value, i: usize| v.as_array().and_then(|f| f.get(i)).and_then(|s| s.as_str()).unwrap_or("").to_string();
+                        let items = a.first().and_then(|v| v.as_array()).map(|l| l.iter().map(|v| PumItem { word: text(v, 0), kind: text(v, 1), menu: text(v, 2) }).collect()).unwrap_or_default();
+                        let at = |i: usize| a.get(i).and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
+                        let selected = a.get(1).and_then(|v| v.as_i64()).unwrap_or(-1);
+                        self.pum = Some(Pum::place(items, selected, at(2), at(3), self.rows, self.cols));
+                        self.pum_moved = true;
+                        self.dirty = true;
+                    }
+                    "popupmenu_select" => {
+                        if let Some(p) = &mut self.pum {
+                            p.selected = a.first().and_then(|v| v.as_i64()).unwrap_or(-1);
+                            p.reveal();
+                            self.dirty = true;
+                        }
+                    }
+                    "popupmenu_hide" => {
+                        self.pum = None;
+                        self.dirty = true;
+                    }
                     "hl_group_set" => {
                         let name = a[0].as_str().unwrap_or("");
                         if name.starts_with("Pmenu") {
@@ -421,8 +533,17 @@ impl Grid {
         (fg, bg, sp, a)
     }
 
+    /// Pmenu 系のハイライトの色 (前景, 背景)。その名前を知らされていなければ None
+    pub fn pmenu_colors(&self, name: &str) -> Option<(Rgb, Rgb)> {
+        let (fg, bg, ..) = self.colors(*self.pmenu_hl.get(name)?);
+        Some((fg, bg))
+    }
+
     /// (row, col) のセルがポップアップメニュー (右クリックメニュー・補完候補) の一部か。
     pub fn is_pmenu(&self, row: i64, col: i64) -> bool {
+        if self.pum.as_ref().is_some_and(|p| p.item_at(row, col).is_some()) {
+            return true;
+        }
         if row < 0 || col < 0 {
             return false;
         }
@@ -478,6 +599,60 @@ mod tests {
         assert!(g.mousehide);
         g.apply_redraw(&[ev("option_set", vec![Value::from("mousehide"), Value::from(false)])]);
         assert!(!g.mousehide);
+    }
+
+    fn pum_item(w: &str, k: &str, m: &str) -> Value {
+        Value::Array(vec![Value::from(w), Value::from(k), Value::from(m), Value::from("")])
+    }
+
+    fn pum_show(n: usize, selected: i64, row: i64, col: i64) -> Value {
+        let items: Vec<Value> = (0..n).map(|i| pum_item(&format!("word{i}"), "f", "説明")).collect();
+        ev("popupmenu_show", vec![Value::Array(items), Value::from(selected), Value::from(row), Value::from(col), Value::from(1)])
+    }
+
+    #[test]
+    fn popupmenu_goes_below_the_word_and_follows_the_selection() {
+        let mut g = Grid::new();
+        g.apply_redraw(&[ev("grid_resize", vec![Value::from(1), Value::from(80), Value::from(24)])]);
+        g.apply_redraw(&[pum_show(30, -1, 3, 10)]);
+        let p = g.pum.clone().unwrap();
+        assert_eq!((p.row, p.col, p.height, p.top), (4, 9, PUM_MAX_ROWS, 0));
+        // 語 6 桁 (word10 など)・種類 1 桁・説明 4 桁 (全角 2 文字) と、余白・列の間・スクロールバー
+        assert_eq!((p.widths, p.width), ([6, 1, 4], 2 + 6 + 2 + 5 + 1));
+        assert!(g.pum_moved);
+        assert_eq!(p.item_at(4, 9), Some(0));
+        assert_eq!(p.item_at(3, 9), None);
+        assert!(g.is_pmenu(5, 12) && !g.is_pmenu(5, 40));
+
+        g.apply_redraw(&[ev("popupmenu_select", vec![Value::from(20)])]);
+        let p = g.pum.clone().unwrap();
+        assert_eq!((p.selected, p.top), (20, 6), "選んだ項目がいちばん下に見える");
+        assert_eq!(p.item_at(4, 9), Some(6));
+        g.apply_redraw(&[ev("popupmenu_select", vec![Value::from(2)])]);
+        assert_eq!(g.pum.as_ref().unwrap().top, 2);
+
+        g.apply_redraw(&[ev("popupmenu_hide", vec![])]);
+        assert!(g.pum.is_none());
+    }
+
+    #[test]
+    fn popupmenu_goes_above_when_there_is_no_room_below() {
+        let mut g = Grid::new();
+        g.apply_redraw(&[ev("grid_resize", vec![Value::from(1), Value::from(40), Value::from(24)])]);
+        // いちばん下の行 (コマンドライン) から出るメニュー
+        g.apply_redraw(&[pum_show(8, 0, 23, 1)]);
+        let p = g.pum.clone().unwrap();
+        assert_eq!((p.row, p.height), (15, 8));
+        // 右端に近いときは、枠が画面に収まるよう左へ寄せる
+        g.apply_redraw(&[pum_show(3, 0, 2, 39)]);
+        let p = g.pum.clone().unwrap();
+        assert_eq!(p.col + p.width, 40);
+        // ホイールでずらしても、範囲の外へは出ない
+        let mut p = Pum::place((0..20).map(|_| PumItem::default()).collect(), -1, 0, 0, 12, 40);
+        p.scroll(100);
+        assert_eq!(p.top, 20 - p.height);
+        p.scroll(-100);
+        assert_eq!(p.top, 0);
     }
 
     #[test]

@@ -964,6 +964,7 @@ impl Renderer {
             }
 
             rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+            self.paint_pum(&rt, &brush, grid, tabbar.h);
             self.paint_tab_tip(&rt, &brush, grid, w as f32, tabbar);
             self.paint_notice(&rt, &brush, grid, w as f32, (h as f32) + tabbar.h, notice);
             if rt.EndDraw(None, None).is_err() {
@@ -1085,6 +1086,75 @@ impl Renderer {
 }
 
 impl Renderer {
+    /// 補完メニュー (ext_popupmenu) を、角を丸めた枠で描く。位置と大きさは Pum が文字のマス目で決めてある
+    unsafe fn paint_pum(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, grid: &Grid, top: f32) {
+        let Some(p) = &grid.pum else { return };
+        if p.height == 0 {
+            return;
+        }
+        let (cw, ch) = (self.cell_w, self.cell_h);
+        let (fg, bg) = grid.pmenu_colors("Pmenu").unwrap_or((grid.default_fg, blend(grid.default_bg, grid.default_fg, 0.12)));
+        let (sel_fg, sel_bg) = grid.pmenu_colors("PmenuSel").unwrap_or((bg, fg));
+        // 種類と説明の色。色テーマが決めていなければ、語の色を背景へ寄せて控えめにする
+        let dim = |name: &str, base: (Rgb, Rgb)| grid.pmenu_colors(name).map(|c| c.0).filter(|c| *c != base.0).unwrap_or(blend(base.0, base.1, 0.35));
+        let side = [(dim("PmenuKind", (fg, bg)), dim("PmenuKindSel", (sel_fg, sel_bg))), (dim("PmenuExtra", (fg, bg)), dim("PmenuExtraSel", (sel_fg, sel_bg)))];
+        let rect = D2D_RECT_F { left: p.col as f32 * cw, top: top + p.row as f32 * ch, right: (p.col + p.width) as f32 * cw, bottom: top + (p.row + p.height) as f32 * ch };
+        let round = |r: D2D_RECT_F, radius: f32| D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        // 影
+        for (grow, alpha) in [(3.0, 0.10), (1.5, 0.16)] {
+            brush.SetColor(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: alpha });
+            rt.FillRoundedRectangle(&round(D2D_RECT_F { left: rect.left - grow, top: rect.top - grow + 2.0, right: rect.right + grow, bottom: rect.bottom + grow + 2.0 }, 6.0 + grow), brush);
+        }
+        brush.SetColor(&color(bg));
+        rt.FillRoundedRectangle(&round(rect, 6.0), brush);
+        rt.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED);
+        let text = |s: &str, x: f32, y: f32, cells: usize, c: Rgb| {
+            if s.is_empty() || cells == 0 {
+                return;
+            }
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            if let Ok(l) = self.dw.CreateTextLayout(&wide, &self.formats[0], cells as f32 * cw, ch) {
+                let _ = l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                brush.SetColor(&color(c));
+                rt.DrawTextLayout(D2D_POINT_2F { x, y }, &l, brush, TEXT_CLIP);
+            }
+        };
+        let bar = p.items.len() > p.height;
+        // 列の幅。枠が画面より狭くなったときは、語の列から順に入るだけ使う
+        let mut left = p.width.saturating_sub(2 + bar as usize);
+        let cols: Vec<usize> = p.widths.iter().map(|w| { let n = (*w).min(left); left = left.saturating_sub(n + 1); n }).collect();
+        for (k, item) in p.items.iter().enumerate().skip(p.top).take(p.height) {
+            let y = rect.top + (k - p.top) as f32 * ch;
+            let on = k as i64 == p.selected;
+            if on {
+                brush.SetColor(&color(sel_bg));
+                rt.FillRoundedRectangle(&round(D2D_RECT_F { left: rect.left + 2.0, top: y, right: rect.right - 2.0, bottom: y + ch }, 4.0), brush);
+            }
+            let mut x = rect.left + cw;
+            text(&item.word, x, y, cols[0], if on { sel_fg } else { fg });
+            x += (cols[0] + 1) as f32 * cw;
+            for (i, s) in [&item.kind, &item.menu].into_iter().enumerate() {
+                if p.widths[i + 1] > 0 {
+                    text(s, x, y, cols[i + 1], if on { side[i].1 } else { side[i].0 });
+                    x += (cols[i + 1] + 1) as f32 * cw;
+                }
+            }
+        }
+        if bar {
+            // スクロールバー: 見えている範囲を、右端の細いつまみで示す
+            let h = rect.bottom - rect.top - 8.0;
+            let n = p.items.len() as f32;
+            let (y0, y1) = (rect.top + 4.0 + h * p.top as f32 / n, rect.top + 4.0 + h * (p.top + p.height) as f32 / n);
+            brush.SetColor(&color(grid.pmenu_colors("PmenuThumb").map(|c| c.1).filter(|c| *c != bg).unwrap_or(blend(bg, fg, 0.4))));
+            rt.FillRoundedRectangle(&round(D2D_RECT_F { left: rect.right - 6.0, top: y0, right: rect.right - 3.0, bottom: y1.max(y0 + 6.0) }, 1.5), brush);
+        }
+        rt.PopAxisAlignedClip();
+        // 枠の線は、選んだ行の色を少し混ぜる
+        brush.SetColor(&color(blend(bg, if sel_bg != bg { sel_bg } else { fg }, 0.6)));
+        let h = 0.5;
+        rt.DrawRoundedRectangle(&round(D2D_RECT_F { left: rect.left + h, top: rect.top + h, right: rect.right - h, bottom: rect.bottom - h }, 6.0), brush, 1.0, None);
+    }
+
     /// 窓の中央に、枠で囲んだお知らせ (起動中の表示など) を描く。lines が空なら何もしない
     unsafe fn paint_notice(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, grid: &Grid, w: f32, h: f32, lines: &[&str]) {
         if lines.is_empty() {

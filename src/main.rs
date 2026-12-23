@@ -1593,6 +1593,7 @@ impl App {
             (Value::from("rgb"), Value::from(true)),
             (Value::from("ext_linegrid"), Value::from(true)),
             (Value::from("ext_tabline"), Value::from(true)),
+            (Value::from("ext_popupmenu"), Value::from(self.cfg.native_pum)),
         ];
         self.rpc.request("nvim_ui_attach", vec![Value::from(cols), Value::from(rows), Value::Map(opts)]);
         self.attached = true;
@@ -2797,6 +2798,14 @@ impl App {
                     if self.grid.apply_redraw(&events) {
                         need_paint = true;
                     }
+                    // 補完メニューを置いた場所を nvim に知らせる (PageUp / PageDown の幅と、説明の窓の位置に使われる)
+                    if std::mem::take(&mut self.grid.pum_moved) {
+                        if let Some(p) = &self.grid.pum {
+                            self.rpc.notify("nvim_ui_pum_set_height", vec![Value::from(p.height.max(1) as i64)]);
+                            let f = |n: usize| Value::F64(n as f64);
+                            self.rpc.notify("nvim_ui_pum_set_bounds", vec![f(p.width), f(p.height), f(p.row), f(p.col)]);
+                        }
+                    }
                     self.blink_sync();
                     match self.grid.bell.take() {
                         Some(false) => unsafe {
@@ -3369,6 +3378,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if a.tabbar_click(x, y, msg) {
                     return;
                 }
+                // 自前で描いた補完メニューの上: 左クリックでその項目に決める。ほかのボタンは何もしない
+                let (row, col) = a.cell_at(x, y);
+                if let Some(i) = a.grid.pum.as_ref().and_then(|p| p.item_at(row, col)) {
+                    if msg == WM_LBUTTONDOWN {
+                        a.rpc.notify("nvim_select_popupmenu_item", vec![Value::from(i as i64), Value::from(true), Value::from(true), Value::Map(vec![])]);
+                    }
+                    return;
+                }
                 if msg == WM_LBUTTONDOWN {
                     if let Some(bar) = a.bar_at(x, y) {
                         let yf = y as f32 - bar.y;
@@ -3605,7 +3622,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let (row, col) = a.cell_at(x, y);
                     if (row, col) != a.last_mouse_cell {
                         a.last_mouse_cell = (row, col);
-                        if a.grid.is_pmenu(row, col) {
+                        if a.grid.pum.is_none() && a.grid.is_pmenu(row, col) {
                             a.rpc.input_mouse("move", "", &App::mods(), row, col);
                         }
                     }
@@ -3636,6 +3653,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return;
                 }
                 let (row, col) = a.cell_at(pt.x, pt.y);
+                // 自前で描いた補完メニューの上では、メニューの中身を送る
+                if let Some(p) = a.grid.pum.as_mut().filter(|p| p.item_at(row, col).is_some()) {
+                    if msg == WM_MOUSEWHEEL {
+                        p.scroll(if delta > 0 { -3 } else { 3 });
+                        a.redraw();
+                    }
+                    return;
+                }
                 let dir = if msg == WM_MOUSEWHEEL {
                     if delta > 0 { "up" } else { "down" }
                 } else if delta > 0 {

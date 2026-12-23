@@ -115,6 +115,9 @@ windows_shortcuts = true ; Ctrl+C / Ctrl+V などを Windows の意味にする 
 [ime]
 off_in_normal = true   ; 挿入モードなどからノーマルモードに戻ったら IME を切る (既定 true)
 
+[popupmenu]
+native = true          ; 補完メニューを角丸のポップアップで描く。false なら nvim が文字のマス目に描く
+
 [wsl]
 fix = true             ; WSL のファイルの補正 (既定 true)
 

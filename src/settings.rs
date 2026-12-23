@@ -59,6 +59,8 @@ pub const ITEMS: &[Item] = &[
     item(1, "window", "lines", "行数", Kind::Number, "", "起動時の行数 (3 以上)。空なら前回閉じたときの大きさ"),
     item(1, "tray", "enabled", "タスクトレイに待機する", Kind::Check, "false", "nvim (プラグイン込み) の起動を待たずに開けるようにします"),
     item(1, "tray", "autostart", "Windows のサインイン時に待機を始める", Kind::Check, "false", "「タスクトレイに待機する」が有効のときだけ働きます"),
+    item(1, "popupmenu", "native", "補完メニューを角丸のポップアップで描く", Kind::Check, "true",
+        "補完の候補一覧を wingnvim が描きます。切ると nvim が文字のマス目に描きます。新しく開くウィンドウから効きます"),
     item(2, "keyboard", "layout", "キーボード配列", Kind::Choice(&[("auto", "auto: Windows の配列の設定に従う"), ("us", "us: キーの位置を US 配列として読む")]), "auto",
         "Windows が日本語配列の設定のまま US キーボードを使うときは us にします"),
     item(2, "keyboard", "windows_shortcuts", "Windows のショートカットを使う", Kind::Check, "false",

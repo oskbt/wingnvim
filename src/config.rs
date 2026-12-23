@@ -28,6 +28,8 @@ pub struct Config {
     pub tray: bool,
     /// [tray] autostart: Windows の起動 (サインイン) 時にタスクトレイ待機を始める (enabled のときだけ)
     pub autostart: bool,
+    /// [popupmenu] native: 補完メニューを GUI が自前のポップアップとして描く (ext_popupmenu)。既定 true
+    pub native_pum: bool,
     /// [wsl] fix: WSL 上のファイルの補正 (LF・実行権限・シンボリックリンク)
     pub wsl_fix: bool,
     /// [keyboard] layout = us: Windows の配列設定に関係なく、キーの位置を US 配列として読む
@@ -61,6 +63,7 @@ impl Default for Config {
             lines: None,
             tray: false,
             autostart: false,
+            native_pum: true,
             wsl_fix: true,
             us_keyboard: false,
             win_keys: false,
@@ -133,6 +136,7 @@ impl Config {
                 ("window", "lines") => v.parse::<u32>().ok().filter(|n| *n >= 3).map(|n| c.lines = Some(n)).is_some(),
                 ("tray", "enabled") => parse_bool(v).map(|b| c.tray = b).is_some(),
                 ("tray", "autostart") => parse_bool(v).map(|b| c.autostart = b).is_some(),
+                ("popupmenu", "native") => parse_bool(v).map(|b| c.native_pum = b).is_some(),
                 ("wsl", "fix") => parse_bool(v).map(|b| c.wsl_fix = b).is_some(),
                 ("log", "enabled") => parse_bool(v).map(|b| c.log = b).is_some(),
                 ("log", "file") => {
@@ -436,6 +440,8 @@ mod tests {
         assert!(w.is_empty(), "{w:?}");
         assert!(!c.wide_double, "既定は fit");
         assert!(c.ligatures, "合字は既定で描く");
+        assert!(c.native_pum, "補完メニューは既定で自前で描く");
+        assert!(!Config::parse("[popupmenu]\nnative = false\n").0.native_pum);
         let (c, w) = Config::parse("[font]\nligatures = off\n");
         assert!(!c.ligatures && w.is_empty());
     }
