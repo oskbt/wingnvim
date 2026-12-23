@@ -488,15 +488,16 @@ impl Renderer {
         }
     }
 
-    /// 字形の送り幅が 2 桁ぶん近くある文字の範囲 (CJK など、もともと 2 桁の範囲は調べない)。
-    /// 6 万字ほどレイアウトを作るので 1 秒前後かかる。別スレッドで呼ぶこと
+    /// 別のフォントなら 1 桁に収まる文字の対応表 (scan_glyphs の結果) を入れる。fonts はそのフォントの候補
     pub fn set_narrow(&mut self, fonts: &[String], map: Vec<(u32, u8)>) {
         self.narrow_fonts = fonts.iter().map(|f| to_wide(f)).collect();
         self.narrow = map.into_iter().collect();
     }
 
     /// 字形が 1 桁からはみ出す文字を調べる。alts (別のフォントの候補) のどれかなら 1 桁に収まる文字は
-    /// (文字, alts の番号) で返し、どれでも収まらない文字は範囲で返す
+    /// (文字, alts の番号) で返し、どれでも収まらない文字は範囲で返す。
+    /// はみ出すとみなすのは、字形の送り幅が 1.2 桁以上の文字 (CJK など、もともと 2 桁の範囲は調べない)。
+    /// 1 万 8 千字ほどレイアウトを作るので時間がかかる。別スレッドで呼ぶこと
     pub fn scan_glyphs(&self, alts: &[String]) -> (Vec<(u32, u32)>, Vec<(u32, u8)>) {
         const SCAN: [(u32, u32); 9] = [
             (0xA0, 0x10FF),
