@@ -704,132 +704,7 @@ impl Renderer {
 
             // 同じ hl の連続セルをまとめて描く。行ごとに、先に背景を全部塗ってから文字を描く
             // (1 桁に収まらない字形 (全角幅の改行マークなど) の右半分を、隣の背景で消さないため)
-            for (r, row) in grid.cells.iter().enumerate() {
-                let y = r as f32 * ch;
-                for pass in 0..2 {
-                let mut c = 0;
-                while c < row.len() {
-                    let hl = row[c].hl;
-                    let start = c;
-                    let mut text = String::new();
-                    while c < row.len() && row[c].hl == hl {
-                        text.push_str(&row[c].text);
-                        c += 1;
-                    }
-                    let (fg, bg, sp, attr) = grid.colors(hl);
-                    let x0 = start as f32 * cw;
-                    let x1 = c as f32 * cw;
-                    if pass == 0 {
-                        if bg != grid.default_bg {
-                            brush.SetColor(&color(bg));
-                            rt.FillRectangle(&D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + ch }, &brush);
-                        }
-                        continue;
-                    }
-                    if !text.trim().is_empty() {
-                        let fi = (attr.bold as usize) | ((attr.italic as usize) << 1);
-                        let wide: Vec<u16> = text.encode_utf16().collect();
-                        if let Ok(layout) = self.dw.CreateTextLayout(&wide, &self.formats[fi], x1 - x0 + cw, ch) {
-                            self.apply_wide(&layout, row, start, c);
-                            if !self.ligatures {
-                                self.no_ligatures(&layout, wide.len() as u32);
-                            }
-                            brush.SetColor(&color(fg));
-                            // 太字・斜体はフォントによって字幅が通常と違い、1 本で描くと右へずれて
-                            // 最後の文字が切れる。実測幅がセル幅×文字数と合わないときは 1 セルずつ置く
-                            let mut m = DWRITE_TEXT_METRICS::default();
-                            let _ = layout.GetMetrics(&mut m);
-                            let expected = (c - start) as f32 * cw;
-                            let mut off_grid = (m.widthIncludingTrailingWhitespace - expected).abs() > 0.5;
-                            // 字幅が桁の幅より少し狭いだけのフォント (桁の幅は字幅を切り上げた整数) は、
-                            // 字間を均等に広げて 1 本のまま描く。1 文字ずつ置くと合字 (=> など) にならない
-                            if off_grid && text.is_ascii() && wide.len() == c - start {
-                                let gap = (expected - m.widthIncludingTrailingWhitespace) / wide.len() as f32;
-                                if gap > 0.0 && gap < 1.0 {
-                                    if let Ok(l1) = layout.cast::<IDWriteTextLayout1>() {
-                                        let all = DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 };
-                                        let _ = l1.SetCharacterSpacing(0.0, gap, 0.0, all);
-                                        let _ = layout.GetMetrics(&mut m);
-                                        off_grid = (m.widthIncludingTrailingWhitespace - expected).abs() > 0.5;
-                                        if off_grid {
-                                            let _ = l1.SetCharacterSpacing(0.0, 0.0, 0.0, all);
-                                        }
-                                    }
-                                }
-                            }
-                            if off_grid {
-                                let mut i = start;
-                                while i < c {
-                                    let cell = &row[i];
-                                    if !cell.text.is_empty() && !cell.text.trim().is_empty() {
-                                        let wide_cell = i + 1 < row.len() && row[i + 1].text.is_empty();
-                                        let span = if wide_cell { 2.0 } else { 1.0 };
-                                        let cw16: Vec<u16> = cell.text.encode_utf16().collect();
-                                        if let Ok(l) = self.dw.CreateTextLayout(&cw16, &self.formats[fi], cw * (span + 8.0), ch) {
-                                            self.apply_wide(&l, row, i, i + 1);
-                                            // nvim が割り当てた桁より字形が広い文字 (フォントが全角幅で持っている記号や、
-                                            // 代替フォントの文字)。後ろが空白ならそのままはみ出して描き、文字が続くなら
-                                            // 桁に収まるよう横に縮める (隣の文字と重ねない)
-                                            let mut gm = DWRITE_TEXT_METRICS::default();
-                                            let _ = l.GetMetrics(&mut gm);
-                                            let avail = cw * span;
-                                            let gw = gm.widthIncludingTrailingWhitespace;
-                                            let (l, gw) = self.tofu_for(&cell.text, &l, gw, cw * (span + 8.0), fi).unwrap_or((l, gw));
-                                            let x = i as f32 * cw;
-                                            // 後ろに続く空白のぶんまでは、はみ出してよい
-                                            let joins = joins_cells(&cell.text);
-                                            let avail = if gw > avail + 0.5 && !joins {
-                                                let after = i + span as usize;
-                                                let need = ((gw - avail) / cw).ceil() as usize;
-                                                let free = (after..after + need).take_while(|&k| k >= row.len() || row[k].text == " ").count();
-                                                avail + free as f32 * cw
-                                            } else {
-                                                avail
-                                            };
-                                            let squeeze = gw > avail + 0.5;
-                                            if squeeze {
-                                                let (gx, s) = if joins { (x, avail / gw) } else { fit_glyph(&l, cw * (span + 8.0), x, avail, gw) };
-                                                rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: 1.0, M31: gx * (1.0 - s), M32: tabbar.h });
-                                                rt.DrawTextLayout(D2D_POINT_2F { x: gx, y }, &l, &brush, TEXT_COLOR);
-                                                rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(0.0, tabbar.h));
-                                            } else {
-                                                rt.DrawTextLayout(D2D_POINT_2F { x, y }, &l, &brush, TEXT_CLIP);
-                                            }
-                                        }
-                                    }
-                                    i += 1;
-                                }
-                            } else {
-                                rt.DrawTextLayout(
-                                    D2D_POINT_2F { x: x0, y },
-                                    &layout,
-                                    &brush,
-                                    TEXT_CLIP,
-                                );
-                            }
-                        }
-                    }
-                    if let Some(kind) = attr.underline {
-                        brush.SetColor(&color(sp));
-                        if kind == Underline::Curl {
-                            let _ = self.draw_curl(&rt, &brush, &lines, x0, y, c - start);
-                        }
-                        for (left, top, right, bottom) in lines.rects(kind, x0, x1) {
-                            rt.FillRectangle(&D2D_RECT_F { left, top: y + top, right, bottom: y + bottom }, &brush);
-                        }
-                    }
-                    if attr.overline {
-                        brush.SetColor(&color(fg));
-                        rt.FillRectangle(&D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + 1.0 }, &brush);
-                    }
-                    if attr.strikethrough {
-                        brush.SetColor(&color(fg));
-                        let sy = y + ch * 0.55;
-                        rt.FillRectangle(&D2D_RECT_F { left: x0, top: sy, right: x1, bottom: sy + 1.0 }, &brush);
-                    }
-                }
-                }
-            }
+            self.paint_rows(&rt, &brush, grid, &lines, tabbar.h, 0..grid.rows);
 
             // モードレス選択: 前景色を半透明で重ねる
             if let Some(((r0, c0), (r1, c1))) = sel {
@@ -971,6 +846,7 @@ impl Renderer {
 
             rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
             self.paint_pum(&rt, &brush, grid, tabbar.h);
+            self.paint_pum_info(&rt, &brush, grid, &lines, tabbar.h);
             self.paint_tab_tip(&rt, &brush, grid, w as f32, tabbar);
             self.paint_notice(&rt, &brush, grid, w as f32, (h as f32) + tabbar.h, notice);
             if rt.EndDraw(None, None).is_err() {
@@ -1093,6 +969,169 @@ impl Renderer {
 
 impl Renderer {
     /// 補完メニュー (ext_popupmenu) を、角を丸めた枠で描く。位置と大きさは Pum が文字のマス目で決めてある
+    /// グリッドの行 (rows) を描く。先に背景を全部塗ってから文字を描く。top はタブバーの高さ (字形を縮めるときの変換に使う)
+    unsafe fn paint_rows(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, grid: &Grid, lines: &LineMetrics, top: f32, rows: std::ops::Range<usize>) {
+        let (cw, ch) = (self.cell_w, self.cell_h);
+        // 切り出す前と同じ書き方 (&rt, &brush) のまま使えるよう、参照ではなく値として持つ
+        let (rt, brush) = (rt.clone(), brush.clone());
+        for (r, row) in grid.cells.iter().enumerate().skip(rows.start).take(rows.len()) {
+            let y = r as f32 * ch;
+            for pass in 0..2 {
+            let mut c = 0;
+            while c < row.len() {
+                let hl = row[c].hl;
+                let start = c;
+                let mut text = String::new();
+                while c < row.len() && row[c].hl == hl {
+                    text.push_str(&row[c].text);
+                    c += 1;
+                }
+                let (fg, bg, sp, attr) = grid.colors(hl);
+                let x0 = start as f32 * cw;
+                let x1 = c as f32 * cw;
+                if pass == 0 {
+                    if bg != grid.default_bg {
+                        brush.SetColor(&color(bg));
+                        rt.FillRectangle(&D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + ch }, &brush);
+                    }
+                    continue;
+                }
+                if !text.trim().is_empty() {
+                    let fi = (attr.bold as usize) | ((attr.italic as usize) << 1);
+                    let wide: Vec<u16> = text.encode_utf16().collect();
+                    if let Ok(layout) = self.dw.CreateTextLayout(&wide, &self.formats[fi], x1 - x0 + cw, ch) {
+                        self.apply_wide(&layout, row, start, c);
+                        if !self.ligatures {
+                            self.no_ligatures(&layout, wide.len() as u32);
+                        }
+                        brush.SetColor(&color(fg));
+                        // 太字・斜体はフォントによって字幅が通常と違い、1 本で描くと右へずれて
+                        // 最後の文字が切れる。実測幅がセル幅×文字数と合わないときは 1 セルずつ置く
+                        let mut m = DWRITE_TEXT_METRICS::default();
+                        let _ = layout.GetMetrics(&mut m);
+                        let expected = (c - start) as f32 * cw;
+                        let mut off_grid = (m.widthIncludingTrailingWhitespace - expected).abs() > 0.5;
+                        // 字幅が桁の幅より少し狭いだけのフォント (桁の幅は字幅を切り上げた整数) は、
+                        // 字間を均等に広げて 1 本のまま描く。1 文字ずつ置くと合字 (=> など) にならない
+                        if off_grid && text.is_ascii() && wide.len() == c - start {
+                            let gap = (expected - m.widthIncludingTrailingWhitespace) / wide.len() as f32;
+                            if gap > 0.0 && gap < 1.0 {
+                                if let Ok(l1) = layout.cast::<IDWriteTextLayout1>() {
+                                    let all = DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 };
+                                    let _ = l1.SetCharacterSpacing(0.0, gap, 0.0, all);
+                                    let _ = layout.GetMetrics(&mut m);
+                                    off_grid = (m.widthIncludingTrailingWhitespace - expected).abs() > 0.5;
+                                    if off_grid {
+                                        let _ = l1.SetCharacterSpacing(0.0, 0.0, 0.0, all);
+                                    }
+                                }
+                            }
+                        }
+                        if off_grid {
+                            let mut i = start;
+                            while i < c {
+                                let cell = &row[i];
+                                if !cell.text.is_empty() && !cell.text.trim().is_empty() {
+                                    let wide_cell = i + 1 < row.len() && row[i + 1].text.is_empty();
+                                    let span = if wide_cell { 2.0 } else { 1.0 };
+                                    let cw16: Vec<u16> = cell.text.encode_utf16().collect();
+                                    if let Ok(l) = self.dw.CreateTextLayout(&cw16, &self.formats[fi], cw * (span + 8.0), ch) {
+                                        self.apply_wide(&l, row, i, i + 1);
+                                        // nvim が割り当てた桁より字形が広い文字 (フォントが全角幅で持っている記号や、
+                                        // 代替フォントの文字)。後ろが空白ならそのままはみ出して描き、文字が続くなら
+                                        // 桁に収まるよう横に縮める (隣の文字と重ねない)
+                                        let mut gm = DWRITE_TEXT_METRICS::default();
+                                        let _ = l.GetMetrics(&mut gm);
+                                        let avail = cw * span;
+                                        let gw = gm.widthIncludingTrailingWhitespace;
+                                        let (l, gw) = self.tofu_for(&cell.text, &l, gw, cw * (span + 8.0), fi).unwrap_or((l, gw));
+                                        let x = i as f32 * cw;
+                                        // 後ろに続く空白のぶんまでは、はみ出してよい
+                                        let joins = joins_cells(&cell.text);
+                                        let avail = if gw > avail + 0.5 && !joins {
+                                            let after = i + span as usize;
+                                            let need = ((gw - avail) / cw).ceil() as usize;
+                                            let free = (after..after + need).take_while(|&k| k >= row.len() || row[k].text == " ").count();
+                                            avail + free as f32 * cw
+                                        } else {
+                                            avail
+                                        };
+                                        let squeeze = gw > avail + 0.5;
+                                        if squeeze {
+                                            let (gx, s) = if joins { (x, avail / gw) } else { fit_glyph(&l, cw * (span + 8.0), x, avail, gw) };
+                                            rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: 1.0, M31: gx * (1.0 - s), M32: top });
+                                            rt.DrawTextLayout(D2D_POINT_2F { x: gx, y }, &l, &brush, TEXT_COLOR);
+                                            rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(0.0, top));
+                                        } else {
+                                            rt.DrawTextLayout(D2D_POINT_2F { x, y }, &l, &brush, TEXT_CLIP);
+                                        }
+                                    }
+                                }
+                                i += 1;
+                            }
+                        } else {
+                            rt.DrawTextLayout(
+                                D2D_POINT_2F { x: x0, y },
+                                &layout,
+                                &brush,
+                                TEXT_CLIP,
+                            );
+                        }
+                    }
+                }
+                if let Some(kind) = attr.underline {
+                    brush.SetColor(&color(sp));
+                    if kind == Underline::Curl {
+                        let _ = self.draw_curl(&rt, &brush, &lines, x0, y, c - start);
+                    }
+                    for (left, top, right, bottom) in lines.rects(kind, x0, x1) {
+                        rt.FillRectangle(&D2D_RECT_F { left, top: y + top, right, bottom: y + bottom }, &brush);
+                    }
+                }
+                if attr.overline {
+                    brush.SetColor(&color(fg));
+                    rt.FillRectangle(&D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + 1.0 }, &brush);
+                }
+                if attr.strikethrough {
+                    brush.SetColor(&color(fg));
+                    let sy = y + ch * 0.55;
+                    rt.FillRectangle(&D2D_RECT_F { left: x0, top: sy, right: x1, bottom: sy + 1.0 }, &brush);
+                }
+            }
+            }
+        }
+    }
+
+    /// 補完メニューの候補の説明 (nvim の説明の窓) を、補完メニューと同じ浮き出しとして、その手前に描き直す。
+    /// 中身は nvim がグリッドに描いたものをそのまま使うので、色付けは nvim のまま
+    unsafe fn paint_pum_info(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, grid: &Grid, lines: &LineMetrics, top: f32) {
+        let Some((row, col, width, height)) = grid.pum_info else { return };
+        if grid.pum.is_none() || width == 0 || height == 0 || row + height > grid.rows || col + width > grid.cols {
+            return;
+        }
+        let (cw, ch) = (self.cell_w, self.cell_h);
+        let (fg, bg, ..) = grid.colors(grid.cells[row][col].hl);
+        let inner = D2D_RECT_F { left: col as f32 * cw, top: row as f32 * ch, right: (col + width) as f32 * cw, bottom: (row + height) as f32 * ch };
+        // 文字が枠に触れないよう、左右に半桁ぶん広げる
+        let pad = (cw * 0.5).round();
+        let rect = D2D_RECT_F { left: inner.left - pad, top: top + inner.top - 3.0, right: inner.right + pad, bottom: top + inner.bottom + 3.0 };
+        let round = |r: D2D_RECT_F, radius: f32| D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        for (grow, alpha) in [(3.0, 0.10), (1.5, 0.16)] {
+            brush.SetColor(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: alpha });
+            rt.FillRoundedRectangle(&round(D2D_RECT_F { left: rect.left - grow, top: rect.top - grow + 2.0, right: rect.right + grow, bottom: rect.bottom + grow + 2.0 }, 6.0 + grow), brush);
+        }
+        brush.SetColor(&color(bg));
+        rt.FillRoundedRectangle(&round(rect, 6.0), brush);
+        rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(0.0, top));
+        rt.PushAxisAlignedClip(&inner, D2D1_ANTIALIAS_MODE_ALIASED);
+        self.paint_rows(rt, brush, grid, lines, top, row..row + height);
+        rt.PopAxisAlignedClip();
+        rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+        brush.SetColor(&color(blend(bg, fg, 0.3)));
+        let h = 0.5;
+        rt.DrawRoundedRectangle(&round(D2D_RECT_F { left: rect.left + h, top: rect.top + h, right: rect.right - h, bottom: rect.bottom - h }, 6.0), brush, 1.0, None);
+    }
+
     unsafe fn paint_pum(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, grid: &Grid, top: f32) {
         let Some(p) = &grid.pum else { return };
         if p.height == 0 {

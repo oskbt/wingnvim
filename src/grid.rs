@@ -125,6 +125,8 @@ pub struct Grid {
     pub pum: Option<Pum>,
     /// 補完メニューの位置や大きさが変わった (GUI が nvim に知らせたら下ろす)
     pub pum_moved: bool,
+    /// 補完メニューの候補の説明の窓 (nvim のフロート) がある場所 (行, 桁, 幅, 高さ)。GUI が浮き出しとして描き直す
+    pub pum_info: Option<(usize, usize, usize, usize)>,
     /// 'pumheight' (補完メニューに一度に並べる数の上限。0 なら入るだけ)
     pub pum_height: usize,
     /// nvim が :suspend を知らせた (GUI が窓を最小化したら下ろす)
@@ -254,6 +256,7 @@ impl Default for Grid {
             msgsep_hl: None,
             relink: None,
             pum: None,
+            pum_info: None,
             pum_height: 0,
             suspend: false,
             pum_moved: false,
@@ -476,6 +479,7 @@ impl Grid {
                     }
                     "popupmenu_hide" => {
                         self.pum = None;
+                        self.pum_info = None;
                         self.dirty = true;
                     }
                     "hl_group_set" => {

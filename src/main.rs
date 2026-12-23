@@ -1188,6 +1188,84 @@ do
   vim.api.nvim_create_autocmd('VimEnter', { group = g, callback = send_pumheight })
   send_pumheight()
 end
+-- ===== 補完メニューを GUI が描くとき (ext_popupmenu) の、候補の説明 =====
+-- nvim はこのとき説明の窓を自分では出さない。'completeopt' に popup があれば、nvim の説明の窓を出させて、
+-- GUI が知らせたメニューの位置 (pum_getpos) の横に置く
+do
+  local function external()
+    for _, ui in ipairs(vim.api.nvim_list_uis()) do
+      if ui.ext_popupmenu then return true end
+    end
+    return false
+  end
+  -- 閉じたら GUI に知らせる説明の窓
+  local watched = {}
+  -- 説明の窓を、メニューの右 (入らなければ左) に置く
+  local function place(win)
+    if not (win and vim.api.nvim_win_is_valid(win)) then return end
+    local p = vim.fn.pum_getpos()
+    if not p.row then return end
+    local lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+    local want = 1
+    for _, l in ipairs(lines) do want = math.max(want, vim.fn.strdisplaywidth(l)) end
+    -- 枠の線と余白のぶん、メニューとの間と画面の端を 1 桁ずつ空ける
+    local right = vim.o.columns - (p.col + p.width) - 2
+    local left = p.col - 2
+    -- 左に出すのは、左に十分な幅があるときだけ (狭いまま左に出すと、重なって候補の語が隠れる)
+    local enough = math.min(want, 20)
+    local on_right = right >= enough or left < enough
+    -- どちら側も狭いときは、メニューに重ねてでも読める幅を取る (GUI がメニューの手前に描く)
+    local width = math.max(1, math.min(want, math.max(on_right and right or left, math.min(30, vim.o.columns - 2))))
+    local col = on_right and math.min(p.col + p.width + 1, vim.o.columns - 1 - width) or math.max(1, p.col - 1 - width)
+    -- 折り返したあとの行数ぶんの高さにする
+    local rows = 0
+    for _, l in ipairs(lines) do rows = rows + math.max(1, math.ceil(vim.fn.strdisplaywidth(l) / width)) end
+    local row = p.row
+    local height = math.max(1, math.min(rows, vim.o.lines - 2 - row))
+    if pcall(vim.api.nvim_win_set_config, win, { relative = 'editor', row = row, col = col, width = width, height = height }) then
+      tell('nvimgui_pum_info', { row, col, width, height })
+      if not watched[win] then
+        watched[win] = true
+        vim.api.nvim_create_autocmd('WinClosed', { pattern = tostring(win), once = true, callback = function()
+          watched[win] = nil
+          tell('nvimgui_pum_info', {})
+        end })
+      end
+    end
+  end
+  -- GUI がメニューの位置を知らせた直後に呼ぶ (メニューが動いたら、説明の窓もついていく)
+  _G.nvimgui_pum_place = function()
+    if vim.fn.pumvisible() == 0 then return end
+    -- preview_winid は、selected も頼まないと返らない
+    place(vim.fn.complete_info({ 'selected', 'preview_winid' }).preview_winid)
+  end
+  -- LSP の補完は、説明が後から届くとこの関数で差し替える。そのときも置き直す
+  if not _G.nvimgui_complete_set and vim.api.nvim__complete_set then
+    _G.nvimgui_complete_set = vim.api.nvim__complete_set
+    vim.api.nvim__complete_set = function(index, opts)
+      local r = _G.nvimgui_complete_set(index, opts)
+      -- 同じ説明をもう一度渡すと窓の番号は返らないが、位置は既定に戻る。いまの説明の窓を調べて置き直す
+      if external() then pcall(_G.nvimgui_pum_place) end
+      return r
+    end
+  end
+  local g = vim.api.nvim_create_augroup('nvimgui_pum_info', { clear = true })
+  vim.api.nvim_create_autocmd('CompleteChanged', { group = g, callback = function()
+    if not external() then return end
+    vim.schedule(function()
+      if vim.fn.pumvisible() == 0 or not vim.api.nvim__complete_set then return end
+      local opt = vim.bo.completeopt ~= '' and vim.bo.completeopt or vim.o.completeopt
+      if not opt:find('popup') then return end
+      local c = vim.fn.complete_info({ 'items', 'selected', 'preview_winid' })
+      local item = c.selected >= 0 and c.items[c.selected + 1] or nil
+      if item and item.info ~= '' then
+        pcall(vim.api.nvim__complete_set, c.selected, { info = item.info })
+      elseif c.preview_winid and vim.api.nvim_win_is_valid(c.preview_winid) then
+        pcall(vim.api.nvim_win_close, c.preview_winid, true)
+      end
+    end)
+  end })
+end
 -- ===== 外で書き換えられたファイルの確認 (GUI が裏で調べる。filecheck.rs を参照) =====
 -- ファイルを読み込んだ・保存した直後の更新時刻とサイズを控えておく (GUI が比べる基準)
 local stamps = {}
@@ -2813,6 +2891,7 @@ impl App {
                             self.rpc.notify("nvim_ui_pum_set_height", vec![Value::from(p.height.max(1) as i64)]);
                             let f = |n: usize| Value::F64(n as f64);
                             self.rpc.notify("nvim_ui_pum_set_bounds", vec![f(p.width), f(p.height), f(p.row), f(p.col)]);
+                            self.rpc.notify("nvim_exec_lua", vec![Value::from("if nvimgui_pum_place then nvimgui_pum_place() end"), Value::Array(vec![])]);
                         }
                     }
                     self.blink_sync();
@@ -2881,6 +2960,15 @@ impl App {
                     log(&format!("notify {name} {args:?}"));
                     if name == "nvimgui_info" {
                         self.show_info();
+                    }
+                    if name == "nvimgui_pum_info" {
+                        // 候補の説明の窓の場所。なくなったら空の配列が来る
+                        let n = |i: usize| args.first().and_then(|v| v.as_array()).and_then(|a| a.get(i)).and_then(|v| v.as_u64()).map(|v| v as usize);
+                        self.grid.pum_info = match (n(0), n(1), n(2), n(3)) {
+                            (Some(r), Some(c), Some(w), Some(h)) => Some((r, c, w, h)),
+                            _ => None,
+                        };
+                        need_paint = true;
                     }
                     if name == "nvimgui_pumheight" {
                         self.grid.pum_height = args.first().and_then(|v| v.as_u64()).unwrap_or(0) as usize;
