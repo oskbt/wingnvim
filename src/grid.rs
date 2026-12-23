@@ -155,6 +155,8 @@ pub struct Grid {
     pub pum_info: Option<(usize, usize, usize, usize)>,
     /// 'pumheight' (補完メニューに一度に並べる数の上限。0 なら入るだけ)
     pub pum_height: usize,
+    /// 'pumblend' (補完メニューの透け具合。0 は透けない、100 は背景が見えない)
+    pub pum_blend: u8,
     /// nvim が :suspend を知らせた (GUI が窓を最小化したら下ろす)
     pub suspend: bool,
     /// 点滅する文字 (ハイライトの blink) が、いま消えているあいだか
@@ -288,6 +290,7 @@ impl Default for Grid {
             pum: None,
             pum_info: None,
             pum_height: 0,
+            pum_blend: 0,
             suspend: false,
             blink_off: false,
             pum_moved: false,
@@ -487,6 +490,9 @@ impl Grid {
                             self.guifontwide = a[1].as_str().unwrap_or("").to_string();
                         } else if a[0].as_str() == Some("linespace") {
                             self.linespace = a[1].as_i64().unwrap_or(0);
+                        } else if a[0].as_str() == Some("pumblend") {
+                            self.pum_blend = a[1].as_i64().unwrap_or(0).clamp(0, 100) as u8;
+                            self.dirty = true;
                         } else if a[0].as_str() == Some("mousehide") {
                             self.mousehide = a[1].as_bool().unwrap_or(false);
                         }
@@ -631,6 +637,12 @@ impl Grid {
     }
 
     /// Pmenu 系のハイライトの色 (前景, 背景)。その名前を知らされていなければ None
+    /// 補完メニューの背景の濃さ (1 で透けない)。選んだ行は、PmenuSel が blend を決めていればそれに従う
+    pub fn pum_alpha(&self, selected: bool) -> f32 {
+        let own = selected.then(|| self.pmenu_hl.get("PmenuSel").and_then(|id| self.attr(*id).blend)).flatten();
+        1.0 - own.unwrap_or(self.pum_blend) as f32 / 100.0
+    }
+
     pub fn pmenu_colors(&self, name: &str) -> Option<(Rgb, Rgb)> {
         let (fg, bg, ..) = self.colors(*self.pmenu_hl.get(name)?);
         Some((fg, bg))
@@ -696,6 +708,10 @@ mod tests {
         assert!(g.mousehide);
         g.apply_redraw(&[ev("option_set", vec![Value::from("mousehide"), Value::from(false)])]);
         assert!(!g.mousehide);
+        // 'pumblend' は、補完メニューの背景の濃さになる
+        assert_eq!(g.pum_alpha(false), 1.0);
+        g.apply_redraw(&[ev("option_set", vec![Value::from("pumblend"), Value::from(30)])]);
+        assert_eq!((g.pum_alpha(false), g.pum_alpha(true)), (0.7, 0.7));
     }
 
     fn pum_item(w: &str, k: &str, m: &str) -> Value {

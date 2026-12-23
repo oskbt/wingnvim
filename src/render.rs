@@ -1163,7 +1163,8 @@ impl Renderer {
             brush.SetColor(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: alpha });
             rt.FillRoundedRectangle(&round(D2D_RECT_F { left: rect.left - grow, top: rect.top - grow + 2.0, right: rect.right + grow, bottom: rect.bottom + grow + 2.0 }, 6.0 + grow), brush);
         }
-        brush.SetColor(&color(bg));
+        // 'pumblend' のぶんだけ、下の文字を透かす (文字は透かさない)
+        brush.SetColor(&D2D1_COLOR_F { a: grid.pum_alpha(false), ..color(bg) });
         rt.FillRoundedRectangle(&round(rect, 6.0), brush);
         rt.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED);
         let text = |s: &str, x: f32, y: f32, cells: usize, c: Rgb| {
@@ -1185,7 +1186,7 @@ impl Renderer {
             let y = rect.top + (k - p.top) as f32 * ch;
             let on = k as i64 == p.selected;
             if on {
-                brush.SetColor(&color(sel_bg));
+                brush.SetColor(&D2D1_COLOR_F { a: grid.pum_alpha(true), ..color(sel_bg) });
                 rt.FillRoundedRectangle(&round(D2D_RECT_F { left: rect.left + 2.0, top: y, right: rect.right - 2.0, bottom: y + ch }, 4.0), brush);
             }
             let mut x = rect.left + cw;
