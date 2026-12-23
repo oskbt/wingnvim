@@ -212,6 +212,7 @@ cargo build --release
 - 折り畳みや折り返しが多いバッファでは、つまみの位置が行番号ベースの近似になります
 - US キーボードの <code>`</code> キーは、Windows が日本語配列の設定だと「半角/全角」として IME に取られます
 - コマンドラインやメッセージを窓の部品として描く拡張 UI (ext_cmdline・ext_messages など) は使っていません
+- 補完メニューを角丸のポップアップで描いているあいだは、候補の説明 (`completeopt` の `popup`・`preview`) が出ず、`pumheight` にも従いません (一度に並ぶのは 15 項目まで)。必要なら `[popupmenu] native = false` にします
 - Neovim 0.12 の `:connect!` は、元の nvim が繋ぎ先を窓に知らせる前に終わることがあり、そのときは窓が閉じます。0.12 では `!` なしの `:connect` を使ってください (元の nvim は動き続けます)
 - `:connect` で繋ぎ替えるとき、元の nvim が終わるまでの 1 秒ほど、コンソールの窓が出ることがあります。自動で閉じます
 - `:connect ssh://...` は、Windows 付属の OpenSSH では Neovim が対応していないので、そのままでは使えません。[wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim) を入れると使えます。アドレスなしの `:connect` は Windows で動いている nvim を一覧に出さないので、アドレスを指定してください (相手の nvim で `:echo v:servername` とすると分かります)
