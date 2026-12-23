@@ -622,6 +622,63 @@ fn write_buf_saves_and_reports_errors() {
     "#);
 }
 
+// ===== ファイルを選ぶダイアログ (:WingnvimOpen / :WingnvimSaveAs) =====
+
+#[test]
+fn browse_args_start_in_the_folder_of_the_current_file() {
+    lua_test(r#"
+      vim.fn.mkdir(path('sub'), 'p')
+      vim.cmd('edit ' .. vim.fn.fnameescape(write('sub\\a.txt', { 'a' })))
+      local b = vim.api.nvim_get_current_buf()
+      local a = nvimgui_browse_args(false, '')
+      ok('いまのファイルのフォルダ: ' .. a[1], same_path(a[1], path('sub')))
+      eq('開くときは名前を入れない', a[2], '')
+      eq('バッファ', a[3], b)
+      eq('保存のときは、いまの名前', nvimgui_browse_args(true, '')[2], 'a.txt')
+      -- フォルダを指定したら、そこ
+      ok('指定したフォルダ', same_path(nvimgui_browse_args(false, TMP)[1], TMP))
+      -- ないフォルダ・無名バッファ・ターミナルは、カレントディレクトリ
+      ok('ないフォルダ', same_path(nvimgui_browse_args(false, path('none'))[1], vim.fn.getcwd()))
+      vim.cmd('enew')
+      local n = nvimgui_browse_args(true, '')
+      ok('無名バッファ', same_path(n[1], vim.fn.getcwd()))
+      eq('無名バッファの名前', n[2], '')
+      eq('コマンドがある', { vim.fn.exists(':WingnvimOpen'), vim.fn.exists(':WingnvimSaveAs') }, { 2, 2 })
+    "#);
+}
+
+#[test]
+fn browse_done_opens_and_saves_as() {
+    lua_test(r#"
+      -- 開く (名前に % # を含む)
+      local f = write('o %#.txt', { 'opened' })
+      eq('開く', nvimgui_browse_done(false, 0, f), '')
+      ok('開いたファイル', same_path(bufname(), f))
+      eq('中身', vim.api.nvim_buf_get_lines(0, 0, -1, false), { 'opened' })
+      -- 名前を付けて保存: バッファの名前が変わり、未変更になる
+      local b = vim.api.nvim_get_current_buf()
+      vim.api.nvim_buf_set_lines(b, 0, -1, false, { 'edited' })
+      eq('保存', nvimgui_browse_done(true, b, path('s.txt')), '')
+      ok('名前が変わる', same_path(bufname(), path('s.txt')))
+      eq('保存先', vim.fn.readfile(path('s.txt')), { 'edited' })
+      eq('未変更になる', vim.bo[b].modified, false)
+      eq('元のファイルはそのまま', vim.fn.readfile(f), { 'opened' })
+      -- ダイアログが上書きを確かめているので、あるファイルにも保存する
+      vim.api.nvim_buf_set_lines(b, 0, -1, false, { 'again' })
+      eq('上書き', nvimgui_browse_done(true, b, f), '')
+      eq('上書きした中身', vim.fn.readfile(f), { 'again' })
+      -- 変更があるバッファの上には開かない (理由を返し、変更は残る)
+      vim.api.nvim_buf_set_lines(b, 0, -1, false, { 'dirty' })
+      vim.o.hidden = false
+      local err = nvimgui_browse_done(false, 0, path('s.txt'))
+      ok('開けない理由を返す: ' .. err, err:find('E37') ~= nil)
+      eq('変更は残る', vim.api.nvim_buf_get_lines(b, 0, -1, false), { 'dirty' })
+      -- 保存できない場所・なくなったバッファ
+      ok('保存できない', nvimgui_browse_done(true, b, path('no\\such\\x.txt')) ~= '')
+      ok('バッファがない', nvimgui_browse_done(true, 9999, path('z.txt')) ~= '')
+    "#);
+}
+
 // ===== スクロールバーのドラッグ (nvimgui_scroll_to) =====
 
 #[test]

@@ -42,6 +42,7 @@ gvim handled all of these. I wanted to enjoy Neovim on Windows too, so I built t
 - **Cursor blinking and the bell**: the cursor blinks as `blinkwait`, `blinkon` and `blinkoff` of `guicursor` say, while the window is in front. The bell plays the Windows sound, or flashes the window with `visualbell`
 - **Side mouse buttons**: back and forward arrive as `<X1Mouse>` and `<X2Mouse>`, so you can map them. With `mousehide`, the pointer is hidden while you type. With `mousemoveevent`, mouse moves arrive as `<MouseMove>`. With `mousefocus`, the split under the pointer becomes the current window. Fine touchpad scrolling is added up and sent one wheel notch at a time
 - **Full screen**: toggle with F11 or `:WingnvimFullscreen`. If F11 is mapped to something else, that mapping is used
+- **File dialogs**: `:WingnvimOpen` shows the Windows Open dialog and edits the file you pick; `:WingnvimSaveAs` asks where to save and saves the buffer under that name. They stand in for gvim's `:browse e` and `:browse saveas` (Neovim has no `:browse` dialog). The dialog starts in the folder of the current file, or in a folder you give, as in `:WingnvimOpen ~\Documents`. Example mapping: `nnoremap <M-e> <Cmd>WingnvimOpen<CR>`
 - **Window opacity**: with `[window] opacity` below 100, the windows and desktop behind show through
 - **Taskbar progress**: progress messages (Neovim 0.13 and later) are shown on the taskbar button
 - **Windows shutdown**: with unsaved changes, shutting down or signing out of Windows is held back and you are asked whether to save
@@ -221,7 +222,7 @@ Run the tests with `cargo test --release` (the Lua side is checked with `nvim --
 - In Neovim 0.12, `:connect!` ends the old Neovim, which can exit before the window learns where to switch, and the window then closes. Use `:connect` without `!` there (the old Neovim keeps running)
 - When `:connect` switches to another Neovim, a console window may appear for about a second while the old one exits. It closes by itself
 - `:connect ssh://...` does not work as it is: Neovim does not support it with the OpenSSH that comes with Windows. [wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim) makes it work. `:connect` without an address does not list Neovim instances running on Windows, so give the address (`:echo v:servername` in the other Neovim shows it)
-- While attached to a Neovim on another machine or in WSL, files dropped on the window are not found there, because their paths are Windows paths
+- While attached to a Neovim on another machine or in WSL, files dropped on the window are not found there, because their paths are Windows paths. `:WingnvimOpen` and `:WingnvimSaveAs` are not available either
 
 ## License
 

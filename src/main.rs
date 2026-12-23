@@ -475,6 +475,9 @@ enum Dialog {
     Fatal(String),
     /// nvim が応答しない: 強制的に閉じるか聞く (理由)
     ForceClose(String),
+    /// ファイルを選ぶ (:WingnvimOpen / :WingnvimSaveAs)。save なら保存先、でなければ開くファイル。
+    /// dir は最初に見せるフォルダ、name は保存先の名前の初期値、buf は保存するバッファ
+    Browse { save: bool, dir: String, name: String, buf: i64 },
 }
 /// タブドラッグとみなす移動量 (px)
 const TAB_DRAG_THRESHOLD: i32 = 8;
@@ -578,23 +581,44 @@ fn parse_text_payload(p: &str) -> (&str, &str, &str) {
     (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""))
 }
 
-/// 「名前を付けて保存」ダイアログ (IFileSaveDialog)。キャンセルなら None
+/// 「名前を付けて保存」ダイアログ。キャンセルなら None
 unsafe fn save_file_dialog(owner: HWND) -> Option<String> {
+    file_dialog(owner, true, None, "")
+}
+
+/// ファイルを選ぶダイアログ (save なら「名前を付けて保存」、でなければ「開く」)。キャンセルなら None。
+/// dir があればそのフォルダを見せ、なければカレントディレクトリを既定にする。name は保存先の名前の初期値
+unsafe fn file_dialog(owner: HWND, save: bool, dir: Option<&str>, name: &str) -> Option<String> {
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::*;
     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+    let dlg: IFileDialog = CoCreateInstance(if save { &FileSaveDialog } else { &FileOpenDialog }, None, CLSCTX_INPROC_SERVER).ok()?;
     if let Ok(opts) = dlg.GetOptions() {
         let _ = dlg.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR | FOS_FORCEFILESYSTEM);
     }
     // 種類の欄は消せないので「すべてのファイル」1 つだけにしておく (拡張子は自分で打つ)
     let _ = dlg.SetFileTypes(&[windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: w!("すべてのファイル"), pszSpec: w!("*.*") }]);
-    // 既定はカレントディレクトリ
-    if let Ok(cwd) = std::env::current_dir() {
-        let w: Vec<u16> = cwd.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        if let Ok(item) = SHCreateItemFromParsingName::<PCWSTR, Option<&windows::Win32::System::Com::IBindCtx>, IShellItem>(PCWSTR(w.as_ptr()), None) {
-            let _ = dlg.SetDefaultFolder(&item);
+    let item = |path: &std::ffi::OsStr| {
+        let w: Vec<u16> = path.encode_wide().chain(std::iter::once(0)).collect();
+        SHCreateItemFromParsingName::<PCWSTR, Option<&windows::Win32::System::Com::IBindCtx>, IShellItem>(PCWSTR(w.as_ptr()), None).ok()
+    };
+    match dir {
+        // nvim が / 区切りで返すこと ('shellslash') があるので、\ に直してから渡す
+        Some(d) => {
+            if let Some(item) = item(std::ffi::OsStr::new(&d.replace('/', "\\"))) {
+                let _ = dlg.SetFolder(&item);
+            }
         }
+        // 既定はカレントディレクトリ
+        None => {
+            if let Some(item) = std::env::current_dir().ok().and_then(|cwd| item(cwd.as_os_str())) {
+                let _ = dlg.SetDefaultFolder(&item);
+            }
+        }
+    }
+    if !name.is_empty() {
+        let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = dlg.SetFileName(PCWSTR(w.as_ptr()));
     }
     dlg.Show(owner).ok()?;
     let item = dlg.GetResult().ok()?;
@@ -1554,6 +1578,50 @@ pcall(vim.api.nvim_create_user_command, 'WingnvimInfo', function()
   local c = chans()
   if #c > 0 then vim.rpcnotify(c[#c], 'nvimgui_info') end
 end, { desc = 'wingnvim: 設定・読み込んだスクリプト・マッピングの一覧を出す' })
+-- ファイルを選ぶダイアログ (gvim の :browse e / :browse saveas にあたる)。nvim にはないので GUI が出す。
+-- ダイアログに渡すもの: 最初に見せるフォルダ (dir の指定がなければ、いまのファイルのフォルダ。それもなければ
+-- カレントディレクトリ)、保存先の名前の初期値、保存するバッファ
+function _G.nvimgui_browse_args(save, dir)
+  local buf = vim.api.nvim_get_current_buf()
+  local name = vim.bo[buf].buftype == '' and vim.api.nvim_buf_get_name(buf) or ''
+  if dir ~= nil and dir ~= '' then
+    dir = vim.fn.fnamemodify(vim.fn.expand(dir), ':p')
+  elseif name ~= '' then
+    dir = vim.fn.fnamemodify(name, ':p:h')
+  end
+  if dir == nil or dir == '' or vim.fn.isdirectory(dir) ~= 1 then dir = vim.fn.getcwd() end
+  return { dir, save and vim.fn.fnamemodify(name, ':t') or '', buf }
+end
+-- ダイアログで選ばれた: 開く、または buf をその名前で保存する (上書きの確認はダイアログが済ませている)。
+-- 失敗したら理由を出す
+function _G.nvimgui_browse_done(save, buf, path)
+  local ok, err = pcall(function()
+    if save then
+      if not vim.api.nvim_buf_is_valid(buf) then error('バッファがもうありません') end
+      vim.api.nvim_buf_call(buf, function() vim.cmd.saveas({ args = { path }, bang = true, magic = { file = false } }) end)
+    else
+      vim.cmd.edit({ args = { path }, magic = { file = false } })
+    end
+  end)
+  if ok then return '' end
+  local msg = (tostring(err):gsub('^Vim%b():', ''))
+  vim.api.nvim_echo({ { msg, 'ErrorMsg' } }, true, {})
+  return msg
+end
+local function browse(save, dir)
+  local c = chans()
+  if #c == 0 then return end
+  if nvimgui_remote() then
+    vim.api.nvim_echo({ { 'wingnvim: 別のマシンや WSL の nvim に繋いでいるあいだは、ファイルを選ぶダイアログは使えません', 'WarningMsg' } }, true, {})
+    return
+  end
+  local a = nvimgui_browse_args(save, dir)
+  vim.rpcnotify(c[#c], 'nvimgui_browse', save, a[1], a[2], a[3])
+end
+pcall(vim.api.nvim_create_user_command, 'WingnvimOpen', function(o) browse(false, o.args) end,
+  { nargs = '?', complete = 'dir', desc = 'wingnvim: ファイルを選ぶダイアログを出して開く' })
+pcall(vim.api.nvim_create_user_command, 'WingnvimSaveAs', function(o) browse(true, o.args) end,
+  { nargs = '?', complete = 'dir', desc = 'wingnvim: 保存先を選ぶダイアログを出して、その名前で保存する' })
 if #chans() > 0 then
   local g = vim.api.nvim_create_augroup('nvimgui', { clear = true })
   vim.api.nvim_create_autocmd(
@@ -3311,6 +3379,16 @@ impl App {
                     if name == "nvimgui_info" {
                         self.show_info();
                     }
+                    if name == "nvimgui_browse" {
+                        // ダイアログは App の借用の外で出す
+                        let s = |i: usize| args.get(i).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                        self.queue_dialog(Dialog::Browse {
+                            save: args.first().and_then(|v| v.as_bool()).unwrap_or(false),
+                            dir: s(1),
+                            name: s(2),
+                            buf: args.get(3).and_then(|v| v.as_i64()).unwrap_or(0),
+                        });
+                    }
                     if name == "nvimgui_pum_info" {
                         // 候補の説明の窓の場所。なくなったら空の配列が来る
                         let n = |i: usize| args.first().and_then(|v| v.as_array()).and_then(|a| a.get(i)).and_then(|v| v.as_u64()).map(|v| v as usize);
@@ -4471,6 +4549,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 Some(Dialog::Error(msg)) => {
                     let wtext: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
                     MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("wingnvim"), MB_ICONERROR);
+                }
+                Some(Dialog::Browse { save, dir, name, buf }) => {
+                    if let Some(path) = file_dialog(hwnd, save, Some(&dir).filter(|d| !d.is_empty()).map(|d| d.as_str()), &name) {
+                        log(&format!("browse: {} {path}", if save { "save" } else { "open" }));
+                        with_app(|a| {
+                            a.rpc.notify(
+                                "nvim_exec_lua",
+                                vec![Value::from("nvimgui_browse_done(...)"), Value::Array(vec![Value::from(save), Value::from(buf), Value::from(path)])],
+                            );
+                        });
+                    }
                 }
                 Some(Dialog::Warn(msg)) => {
                     let wtext: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();

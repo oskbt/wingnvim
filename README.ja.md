@@ -40,6 +40,7 @@ Mac ユーザー向けには多くの Neovim GUI アプリがある一方で、W
 - **カーソルの点滅とベル**: `guicursor` の `blinkwait`・`blinkon`・`blinkoff` に従って点滅する (窓が前面にあるあいだ)。ベルは Windows の音で鳴らし、`visualbell` なら画面を一瞬光らせる
 - **マウスの横のボタン**: 戻る・進むボタンが `<X1Mouse>` `<X2Mouse>` として届くので、好きな操作を割り当てられる。`mousehide` に従い、文字を打っているあいだはポインターを隠す。`mousemoveevent` を入れると、マウスの動きが `<MouseMove>` として届く。`mousefocus` を入れると、マウスを乗せた分割がいまのウィンドウになる。タッチパッドの細かいスクロールは、ホイール 1 目盛りぶんたまるごとに送る
 - **全画面表示**: F11 か `:WingnvimFullscreen` で切り替える。F11 にほかの割り当てがあれば、そちらが使われる
+- **ファイルを選ぶダイアログ**: `:WingnvimOpen` で Windows の「開く」ダイアログからファイルを選んで開き、`:WingnvimSaveAs` で保存先を選んでその名前で保存する。gvim の `:browse e` と `:browse saveas` にあたる (nvim には `:browse` のダイアログがない)。最初に出るのはいまのファイルのフォルダで、`:WingnvimOpen ~\Documents` のようにフォルダも指定できる。割り当ての例: `nnoremap <M-e> <Cmd>WingnvimOpen<CR>`
 - **窓の濃さ**: 設定の `[window] opacity` を 100 より小さくすると、後ろの窓やデスクトップが透けて見える
 - **タスクバーの進み具合**: 進み具合の知らせ (Neovim 0.13 以降) を、タスクバーのボタンに出す
 - **Windows の終了**: 保存していない変更があるときは、Windows の終了やサインアウトを止めて、保存するかを尋ねる
@@ -223,7 +224,7 @@ cargo build --release
 - Neovim 0.12 の `:connect!` は、元の nvim が繋ぎ先を窓に知らせる前に終わることがあり、そのときは窓が閉じます。0.12 では `!` なしの `:connect` を使ってください (元の nvim は動き続けます)
 - `:connect` で繋ぎ替えるとき、元の nvim が終わるまでの 1 秒ほど、コンソールの窓が出ることがあります。自動で閉じます
 - `:connect ssh://...` は、Windows 付属の OpenSSH では Neovim が対応していないので、そのままでは使えません。[wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim) を入れると使えます。アドレスなしの `:connect` は Windows で動いている nvim を一覧に出さないので、アドレスを指定してください (相手の nvim で `:echo v:servername` とすると分かります)
-- 別のマシンや WSL の nvim に繋いでいるあいだは、窓に落としたファイルは開けません (Windows のパスが相手側では通じないため)
+- 別のマシンや WSL の nvim に繋いでいるあいだは、窓に落としたファイルは開けません (Windows のパスが相手側では通じないため)。`:WingnvimOpen` と `:WingnvimSaveAs` も使えません
 
 ## ライセンス
 
