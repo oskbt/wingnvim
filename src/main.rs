@@ -1217,12 +1217,21 @@ do
     -- どちら側も狭いときは、メニューに重ねてでも読める幅を取る (GUI がメニューの手前に描く)
     local width = math.max(1, math.min(want, math.max(on_right and right or left, math.min(30, vim.o.columns - 2))))
     local col = on_right and math.min(p.col + p.width + 1, vim.o.columns - 1 - width) or math.max(1, p.col - 1 - width)
-    -- 折り返したあとの行数ぶんの高さにする
-    local rows = 0
-    for _, l in ipairs(lines) do rows = rows + math.max(1, math.ceil(vim.fn.strdisplaywidth(l) / width)) end
     local row = p.row
-    local height = math.max(1, math.min(rows, vim.o.lines - 2 - row))
-    if pcall(vim.api.nvim_win_set_config, win, { relative = 'editor', row = row, col = col, width = width, height = height }) then
+    local room = math.max(1, vim.o.lines - 2 - row)
+    -- 先に幅を決めてから、その幅で実際に表示される行数 (折り返しと、隠される行を含めた数) を nvim に尋ねる
+    local cfg = { relative = 'editor', row = row, col = col, width = width, height = room }
+    if not pcall(vim.api.nvim_win_set_config, win, cfg) then return end
+    local rows = 0
+    local ok, th = pcall(vim.api.nvim_win_text_height, win, {})
+    if ok and type(th) == 'table' and th.all then
+      rows = th.all
+    else
+      for _, l in ipairs(lines) do rows = rows + math.max(1, math.ceil(vim.fn.strdisplaywidth(l) / width)) end
+    end
+    local height = math.max(1, math.min(rows, room))
+    cfg.height = height
+    if pcall(vim.api.nvim_win_set_config, win, cfg) then
       tell('nvimgui_pum_info', { row, col, width, height })
       if not watched[win] then
         watched[win] = true
@@ -1245,7 +1254,11 @@ do
     vim.api.nvim__complete_set = function(index, opts)
       local r = _G.nvimgui_complete_set(index, opts)
       -- 同じ説明をもう一度渡すと窓の番号は返らないが、位置は既定に戻る。いまの説明の窓を調べて置き直す
-      if external() then pcall(_G.nvimgui_pum_place) end
+      if external() then
+        pcall(_G.nvimgui_pum_place)
+        -- LSP は、このあと説明の窓に色付けと「隠す行」の設定をする。済んでから、行数を測り直す
+        vim.schedule(function() pcall(_G.nvimgui_pum_place) end)
+      end
       return r
     end
   end
