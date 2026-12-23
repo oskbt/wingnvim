@@ -128,6 +128,8 @@ pub struct Grid {
     pub mousehide: bool,
     /// 'mousemoveevent': マウスが動いたことを nvim に知らせる (<MouseMove>)
     pub mousemoveevent: bool,
+    /// 'mousefocus': マウスを乗せた分割を、いまのウィンドウにする
+    pub mousefocus: bool,
     /// nvim がベルを鳴らした (true なら 'visualbell' の、画面を光らせるベル)。受け取った側が None に戻す
     pub bell: Option<bool>,
     /// 'visualbell' で画面を光らせているあいだ
@@ -281,6 +283,7 @@ impl Default for Grid {
             cursor_hidden: false,
             mousehide: false,
             mousemoveevent: false,
+            mousefocus: false,
             bell: None,
             flash: false,
             title: None,
@@ -493,6 +496,8 @@ impl Grid {
                             self.guifontwide = a[1].as_str().unwrap_or("").to_string();
                         } else if a[0].as_str() == Some("linespace") {
                             self.linespace = a[1].as_i64().unwrap_or(0);
+                        } else if a[0].as_str() == Some("mousefocus") {
+                            self.mousefocus = a[1].as_bool().unwrap_or(false);
                         } else if a[0].as_str() == Some("mousemoveevent") {
                             self.mousemoveevent = a[1].as_bool().unwrap_or(false);
                         } else if a[0].as_str() == Some("pumblend") {

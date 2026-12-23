@@ -40,7 +40,10 @@ gvim handled all of these. I wanted to enjoy Neovim on Windows too, so I built t
 - **Links**: Ctrl+click on text that carries a link (`url` of an extmark) opens it in the default browser (`http` and `https` only)
 - **Exit code**: the exit code of `:cquit` becomes the exit code of wingnvim
 - **Cursor blinking and the bell**: the cursor blinks as `blinkwait`, `blinkon` and `blinkoff` of `guicursor` say, while the window is in front. The bell plays the Windows sound, or flashes the window with `visualbell`
-- **Side mouse buttons**: back and forward arrive as `<X1Mouse>` and `<X2Mouse>`, so you can map them. With `mousehide`, the pointer is hidden while you type. With `mousemoveevent`, mouse moves arrive as `<MouseMove>`. Fine touchpad scrolling is added up and sent one wheel notch at a time
+- **Side mouse buttons**: back and forward arrive as `<X1Mouse>` and `<X2Mouse>`, so you can map them. With `mousehide`, the pointer is hidden while you type. With `mousemoveevent`, mouse moves arrive as `<MouseMove>`. With `mousefocus`, the split under the pointer becomes the current window. Fine touchpad scrolling is added up and sent one wheel notch at a time
+- **Full screen**: toggle with F11 or `:WingnvimFullscreen`. If F11 is mapped to something else, that mapping is used
+- **Window opacity**: with `[window] opacity` below 100, the windows and desktop behind show through
+- **Taskbar progress**: progress messages (Neovim 0.13 and later) are shown on the taskbar button
 - **Windows shutdown**: with unsaved changes, shutting down or signing out of Windows is held back and you are asked whether to save
 - `guifont` with a comma-separated fallback list (missing fonts are skipped), window position and size remembered
 - F13 to F24, the numeric keypad, and keys that have no Vim name (Muhenkan, Henkan, Eisu, the Apps key, media keys) all reach Neovim (see below)
@@ -130,6 +133,7 @@ ligatures = true                 ; draw the font's ligatures (=> != ...); false 
 [window]
 columns = 120                    ; initial size in characters; without it, the size the window last closed at
 lines = 40
+opacity = 100                    ; window opacity (20 to 100 %); below 100, what is behind shows through
 
 [tray]
 enabled = true                   ; stay in the tray to make startup instant (default false)

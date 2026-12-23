@@ -24,6 +24,8 @@ pub struct Config {
     /// [window] columns / lines: 起動時の大きさ (文字数)。なければ前回閉じたときの大きさ
     pub columns: Option<u32>,
     pub lines: Option<u32>,
+    /// [window] opacity: 窓の濃さ (20〜100 %)。100 より小さいと、後ろの窓が透けて見える
+    pub opacity: u32,
     /// [tray] enabled: タスクトレイに待機して起動を速くする
     pub tray: bool,
     /// [tray] autostart: Windows の起動 (サインイン) 時にタスクトレイ待機を始める (enabled のときだけ)
@@ -61,6 +63,7 @@ impl Default for Config {
             keep_narrow: String::new(),
             columns: None,
             lines: None,
+            opacity: 100,
             tray: false,
             autostart: false,
             native_pum: true,
@@ -134,6 +137,7 @@ impl Config {
                 ("font", "linespace") => v.parse::<f32>().ok().filter(|s| (0.0..=100.0).contains(s)).map(|s| c.linespace = s).is_some(),
                 ("window", "columns") => v.parse::<u32>().ok().filter(|n| *n >= 10).map(|n| c.columns = Some(n)).is_some(),
                 ("window", "lines") => v.parse::<u32>().ok().filter(|n| *n >= 3).map(|n| c.lines = Some(n)).is_some(),
+                ("window", "opacity") => v.parse::<u32>().ok().filter(|n| (20..=100).contains(n)).map(|n| c.opacity = n).is_some(),
                 ("tray", "enabled") => parse_bool(v).map(|b| c.tray = b).is_some(),
                 ("tray", "autostart") => parse_bool(v).map(|b| c.autostart = b).is_some(),
                 ("popupmenu", "native") => parse_bool(v).map(|b| c.native_pum = b).is_some(),
@@ -334,6 +338,17 @@ pub const DEFAULT_INI: &str = include_str!("../assets/wingnvim.ini");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_opacity_is_a_percentage() {
+        assert_eq!(Config::parse("").0.opacity, 100);
+        assert_eq!(Config::parse("[window]\nopacity = 80\n").0.opacity, 80);
+        // 見えなくなるほど薄い値や、100 を超える値は受け付けない
+        for bad in ["5", "101", "half"] {
+            let (c, warn) = Config::parse(&format!("[window]\nopacity = {bad}\n"));
+            assert_eq!((c.opacity, warn.len()), (100, 1));
+        }
+    }
 
     #[test]
     fn get_and_unset_value() {

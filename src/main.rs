@@ -80,6 +80,10 @@ const HIDDEN_KILL_MS: u128 = 60_000;
 const HIDDEN_ALIVE_MS: u128 = 15_000;
 /// 窓を隠す (wparam 0)・戻す (wparam 1)。App を借用していない所で行う
 const WM_SHOW_HIDE: u32 = 0x8000 + 8; // WM_APP + 8
+/// 全画面表示を切り替える。窓の大きさを変えると知らせが同期で届くので、App の借用の外でやる
+const WM_FULLSCREEN: u32 = 0x8000 + 12; // WM_APP + 12
+/// 窓の濃さを変える (wParam = 20〜100 %)。これも借用の外でやる
+const WM_OPACITY: u32 = 0x8000 + 13; // WM_APP + 13
 /// ディスクを起こし終えた知らせ (wparam = 仕事の番号)
 const WM_CELLW_DONE: u32 = 0x8000 + 10; // WM_APP + 10 (8〜9 は tray.rs が使う)
 const WM_WAKE_DONE: u32 = 0x8000 + 7; // WM_APP + 7 (4〜6 は tray.rs が使う)
@@ -255,6 +259,12 @@ struct App {
     cellw_key: Option<String>,
     /// 終了を指示して窓を隠した時刻 (nvim の終了は裏で待つ)
     hide_since: Option<std::time::Instant>,
+    /// 全画面表示のあいだ: 全画面にする前の窓の位置と大きさ
+    fullscreen: Option<WINDOWPLACEMENT>,
+    /// 'mousefocus' で、最後にマウスで選んだ分割
+    hover_win: i64,
+    /// タスクバーのボタンに進み具合を出す口 (最初に使うときに作る)
+    taskbar: Option<windows::Win32::UI::Shell::ITaskbarList3>,
     last_mouse_cell: (i64, i64),
     /// ホイールの、1 目盛りに満たない残り (縦・横)
     wheel_rest: [i32; 2],
@@ -312,6 +322,41 @@ enum Attach {
 
 thread_local! {
     static APP: RefCell<Option<App>> = RefCell::new(None);
+}
+
+/// 全画面表示を切り替える。before が全画面にする前の位置なら、そこへ戻す。全画面にしたら、戻すための位置を返す
+unsafe fn toggle_fullscreen(hwnd: HWND, before: Option<WINDOWPLACEMENT>) -> Option<WINDOWPLACEMENT> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    let frame = WS_OVERLAPPEDWINDOW.0 as isize;
+    if let Some(wp) = before {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style | frame);
+        let _ = SetWindowPlacement(hwnd, &wp);
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        return None;
+    }
+    let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if GetWindowPlacement(hwnd, &mut wp).is_err() || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+        return None;
+    }
+    let r = mi.rcMonitor;
+    SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame);
+    let _ = SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    Some(wp)
+}
+
+/// 窓の濃さ (20〜100 %) を変える。100 なら、ふつうの窓に戻す
+unsafe fn set_opacity(hwnd: HWND, percent: u32) {
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    let layered = WS_EX_LAYERED.0 as isize;
+    if percent >= 100 {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !layered);
+    } else {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | layered);
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), (percent.max(20) * 255 / 100) as u8, LWA_ALPHA);
+    }
+    let _ = InvalidateRect(hwnd, None, false);
 }
 
 /// ホイールの量を足し合わせて、たまった目盛りの数を返す (上・右が正)。向きが変わったら、残りは捨てる
@@ -855,6 +900,9 @@ fn main() {
                 cellw_next: 0,
                 cellw_key: None,
                 hide_since: None,
+                fullscreen: None,
+                hover_win: 0,
+                taskbar: None,
                 last_mouse_cell: (-1, -1),
                 wheel_rest: [0, 0],
                 unsaved: false,
@@ -875,6 +923,10 @@ fn main() {
                 owns_nvim: true,
             })
         });
+        let opacity = with_app(|a| a.cfg.opacity).unwrap_or(100);
+        if opacity < 100 {
+            set_opacity(hwnd, opacity);
+        }
         // [window] columns / lines があればその大きさにする
         if !st.maximized {
             apply_cfg_size(hwnd);
@@ -1431,6 +1483,32 @@ _G.nvimgui_unreachable = function(bufs)
   return msg
 end
 -- 情報の一覧 (設定・読み込んだスクリプト・マッピングなど) を新しいタブに出す。GUI 側の情報と合わせるので GUI に頼む
+-- 全画面表示の切り替え。F11 は、ほかに割り当てがなければこれにする
+pcall(vim.api.nvim_create_user_command, 'WingnvimFullscreen', function()
+  local c = chans()
+  if #c > 0 then vim.rpcnotify(c[#c], 'nvimgui_fullscreen') end
+end, { desc = 'wingnvim: 全画面表示を切り替える' })
+for _, m in ipairs({ 'n', 'i', 'x', 's', 'o', 't', 'c' }) do
+  if vim.fn.maparg('<F11>', m) == '' then
+    pcall(vim.keymap.set, m, '<F11>', '<Cmd>WingnvimFullscreen<CR>', { desc = 'wingnvim: 全画面表示を切り替える' })
+  end
+end
+-- 進み具合の知らせ (Neovim 0.13 以降) を、タスクバーのボタンに出す。動いているものが複数あれば、平均を出す
+do
+  local running = {}
+  pcall(vim.api.nvim_create_autocmd, 'Progress', { group = vim.api.nvim_create_augroup('nvimgui_progress', {}), callback = function(ev)
+    local d = ev.data or {}
+    if d.id == nil then return end
+    running[d.id] = d.status == 'running' and (tonumber(d.percent) or -1) or nil
+    local n, sum, unknown = 0, 0, false
+    for _, p in pairs(running) do
+      n = n + 1
+      if p < 0 then unknown = true else sum = sum + p end
+    end
+    local c = chans()
+    if #c > 0 then vim.rpcnotify(c[#c], 'nvimgui_progress', n == 0 and -2 or (unknown and -1 or math.floor(sum / n))) end
+  end })
+end
 pcall(vim.api.nvim_create_user_command, 'WingnvimInfo', function()
   local c = chans()
   if #c > 0 then vim.rpcnotify(c[#c], 'nvimgui_info') end
@@ -2330,6 +2408,24 @@ impl App {
         self.closing = Some(Closing { list: Vec::new(), idx: 0, req: Some((id, ClosePhase::List)) });
     }
 
+    /// タスクバーのボタンに進み具合を出す。percent は 0〜100、-1 は「進み具合が分からない」、-2 は消す
+    fn show_progress(&mut self, percent: i64) {
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+        use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL};
+        log(&format!("progress: {percent}"));
+        unsafe {
+            if self.taskbar.is_none() {
+                self.taskbar = CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok().filter(|t| t.HrInit().is_ok());
+            }
+            let Some(t) = &self.taskbar else { return };
+            let _ = match percent {
+                0..=100 => t.SetProgressState(self.hwnd, TBPF_NORMAL).and_then(|_| t.SetProgressValue(self.hwnd, percent as u64, 100)),
+                -1 => t.SetProgressState(self.hwnd, TBPF_INDETERMINATE),
+                _ => t.SetProgressState(self.hwnd, TBPF_NOPROGRESS),
+            };
+        }
+    }
+
     /// 次のバッファへ。全部済んだら終了する
     fn close_step(&mut self) {
         let Some(c) = &mut self.closing else { return };
@@ -2449,6 +2545,11 @@ impl App {
         }
         if new.linespace != self.cfg.linespace {
             set("linespace", Value::from(new.linespace as i64));
+        }
+        if new.opacity != self.cfg.opacity {
+            unsafe {
+                let _ = PostMessageW(self.hwnd, WM_OPACITY, WPARAM(new.opacity as usize), LPARAM(0));
+            }
         }
         if new.ligatures != self.renderer.ligatures {
             self.renderer.ligatures = new.ligatures;
@@ -3123,6 +3224,14 @@ impl App {
                         };
                         need_paint = true;
                     }
+                    if name == "nvimgui_fullscreen" {
+                        unsafe {
+                            let _ = PostMessageW(self.hwnd, WM_FULLSCREEN, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                    if name == "nvimgui_progress" {
+                        self.show_progress(args.first().and_then(|v| v.as_i64()).unwrap_or(-2));
+                    }
                     if name == "nvimgui_unsaved" {
                         self.unsaved = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
                         if !self.unsaved {
@@ -3309,6 +3418,8 @@ impl App {
         unsafe {
             let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             if GetWindowPlacement(self.hwnd, &mut wp).is_ok() {
+                // 全画面表示のあいだは、全画面にする前の位置を残す
+                let wp = self.fullscreen.unwrap_or(wp);
                 let r = wp.rcNormalPosition;
                 let st = WinState {
                     x: r.left,
@@ -3449,6 +3560,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     a.reload_config(wparam.0 == 0);
                 }
             });
+            LRESULT(0)
+        }
+        WM_FULLSCREEN => {
+            let before = with_app(|a| a.fullscreen.take()).flatten();
+            let now = toggle_fullscreen(hwnd, before);
+            log(if now.is_some() { "fullscreen: on" } else { "fullscreen: off" });
+            with_app(|a| a.fullscreen = now);
+            LRESULT(0)
+        }
+        WM_OPACITY => {
+            set_opacity(hwnd, wparam.0 as u32);
             LRESULT(0)
         }
         WM_SHOW_HIDE => {
@@ -3933,6 +4055,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let (row, col) = a.cell_at(x, y);
                     if (row, col) != a.last_mouse_cell {
                         a.last_mouse_cell = (row, col);
+                        // 'mousefocus': マウスが別の分割に入ったら、そこをいまのウィンドウにする
+                        if a.grid.mousefocus && a.grid.pum.is_none() {
+                            let hit = a.wins.iter().find(|w| row >= w.row && row < w.row + w.height && col >= w.col && col < w.col + w.width).map(|w| w.id);
+                            if let Some(id) = hit.filter(|id| *id != a.hover_win) {
+                                a.hover_win = id;
+                                a.rpc.notify("nvim_set_current_win", vec![Value::from(id)]);
+                            }
+                        }
                         // 'mousemoveevent' が入っていれば、どこでも知らせる (<MouseMove> に割り当てたプラグインが使う)
                         if a.grid.mousemoveevent || (a.grid.pum.is_none() && a.grid.is_pmenu(row, col)) {
                             a.rpc.input_mouse("move", "", &App::mods(), row, col);

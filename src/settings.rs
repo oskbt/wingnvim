@@ -57,6 +57,7 @@ pub const ITEMS: &[Item] = &[
     item(0, "font", "keep_narrow", "1 桁のままにする文字", Kind::Text, "", "double でも 1 桁のままにする文字。改行マークなど listchars に使う記号を並べます (例: ↵)"),
     item(1, "window", "columns", "横の文字数", Kind::Number, "", "起動時の横の文字数 (10 以上)。空なら前回閉じたときの大きさ"),
     item(1, "window", "lines", "行数", Kind::Number, "", "起動時の行数 (3 以上)。空なら前回閉じたときの大きさ"),
+    item(1, "window", "opacity", "窓の濃さ", Kind::Number, "100", "20〜100 (%)。100 より小さくすると、後ろの窓やデスクトップが透けて見えます"),
     item(1, "tray", "enabled", "タスクトレイに待機する", Kind::Check, "false", "nvim (プラグイン込み) の起動を待たずに開けるようにします"),
     item(1, "tray", "autostart", "Windows のサインイン時に待機を始める", Kind::Check, "false", "「タスクトレイに待機する」が有効のときだけ働きます"),
     item(1, "popupmenu", "native", "補完メニューを角丸のポップアップで描く", Kind::Check, "true",
