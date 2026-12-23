@@ -603,6 +603,14 @@ impl Renderer {
         }
     }
 
+    /// ハイライトにフォントの指定 (nvim_set_hl の font) があれば、このレイアウト全体をそのフォントにする。
+    /// 入っていないフォントなら本文のフォントのまま。字幅が桁と合わないフォントは、描く側が桁ごとに置き直す
+    unsafe fn apply_hl_font(&self, layout: &IDWriteTextLayout, attr: &crate::grid::HlAttr, len: usize) {
+        if let Some(name) = attr.font.as_deref().filter(|n| self.font_exists(n)) {
+            let _ = layout.SetFontFamilyName(PCWSTR(to_wide(name).as_ptr()), DWRITE_TEXT_RANGE { startPosition: 0, length: len as u32 });
+        }
+    }
+
     /// 合字にする機能 (liga・clig・calt・dlig) を、このレイアウトでは切る
     fn no_ligatures(&self, layout: &IDWriteTextLayout, len: u32) {
         unsafe {
@@ -759,6 +767,7 @@ impl Renderer {
                     let (_, _, _, cattr) = grid.colors(cell.hl);
                     let fi = (cattr.bold as usize) | ((cattr.italic as usize) << 1);
                     if let Ok(layout) = self.dw.CreateTextLayout(&wide, &self.formats[fi], cell_px + cw * 8.0, ch) {
+                        self.apply_hl_font(&layout, &cattr, wide.len());
                         self.apply_wide(&layout, row, ccol, ccol + 1);
                         // 本文と同じ大きさ・位置で描く (桁からはみ出す字形は、本文と同じだけ縮めるか、はみ出させる)。
                         // 色を変えるのはカーソルの四角の中だけ。カーソルが載っても字の大きさを変えない
@@ -1000,6 +1009,7 @@ impl Renderer {
                     let fi = (attr.bold as usize) | ((attr.italic as usize) << 1);
                     let wide: Vec<u16> = text.encode_utf16().collect();
                     if let Ok(layout) = self.dw.CreateTextLayout(&wide, &self.formats[fi], x1 - x0 + cw, ch) {
+                        self.apply_hl_font(&layout, &attr, wide.len());
                         self.apply_wide(&layout, row, start, c);
                         if !self.ligatures {
                             self.no_ligatures(&layout, wide.len() as u32);
@@ -1036,6 +1046,7 @@ impl Renderer {
                                     let span = if wide_cell { 2.0 } else { 1.0 };
                                     let cw16: Vec<u16> = cell.text.encode_utf16().collect();
                                     if let Ok(l) = self.dw.CreateTextLayout(&cw16, &self.formats[fi], cw * (span + 8.0), ch) {
+                                        self.apply_hl_font(&l, &attr, cw16.len());
                                         self.apply_wide(&l, row, i, i + 1);
                                         // nvim が割り当てた桁より字形が広い文字 (フォントが全角幅で持っている記号や、
                                         // 代替フォントの文字)。後ろが空白ならそのままはみ出して描き、文字が続くなら

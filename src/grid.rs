@@ -32,6 +32,18 @@ pub struct HlAttr {
     pub dim: bool,
     /// 文字を点滅させる
     pub blink: bool,
+    /// このハイライトだけのフォント (nvim_set_hl の font。Neovim 0.13 以降)
+    pub font: Option<String>,
+}
+
+/// ハイライトの font の値 ('guifont' と同じ書き方) から、フォントの名前と、太字 (:b)・斜体 (:i) の指定を取り出す。
+/// 大きさ (:h) は、桁の大きさが本文のフォントで決まるので使わない
+pub fn parse_hl_font(s: &str) -> Option<(String, bool, bool)> {
+    let first = s.split(',').next()?.trim();
+    let mut parts = first.split(':');
+    let name = parts.next()?.replace('_', " ").trim().to_string();
+    let flags: Vec<&str> = parts.collect();
+    (!name.is_empty()).then(|| (name, flags.contains(&"b"), flags.contains(&"i")))
 }
 
 #[derive(Clone, Debug)]
@@ -367,6 +379,11 @@ impl Grid {
                             h.overline = b("overline");
                             h.dim = b("dim");
                             h.blink = b("blink");
+                            if let Some((name, bold, italic)) = map_get(m, "font").and_then(|v| v.as_str()).and_then(parse_hl_font) {
+                                h.font = Some(name);
+                                h.bold |= bold;
+                                h.italic |= italic;
+                            }
                         }
                         self.hl.insert(id, h);
                     }
@@ -789,6 +806,10 @@ mod tests {
             def(13, &[("standout", on.clone()), ("foreground", Value::from(1)), ("background", Value::from(2))]),
             def(14, &[("dim", on.clone()), ("overline", on), ("foreground", Value::from(0xffffff)), ("background", Value::from(0x000000))]),
         ]);
+        // font は名前だけを取り出し、:b と :i は太字・斜体にする
+        g.apply_redraw(&[def(16, &[("font", Value::from("Courier_New:h10:b"))]), def(17, &[("font", Value::from("Times New Roman,Consolas"))])]);
+        assert_eq!((g.attr(16).font.as_deref(), g.attr(16).bold, g.attr(16).italic), (Some("Courier New"), true, false));
+        assert_eq!((g.attr(17).font.as_deref(), g.attr(17).bold), (Some("Times New Roman"), false));
         // blink は、消えているあいだだけ文字の色が背景と同じになる
         g.apply_redraw(&[def(15, &[("blink", Value::from(true)), ("foreground", Value::from(0xffffff)), ("background", Value::from(0x000000))])]);
         assert_eq!(g.colors(15).0, Rgb(0xffffff));
