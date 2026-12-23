@@ -33,13 +33,18 @@ gvim handled all of these. I wanted to enjoy Neovim on Windows too, so I built t
 - **Close confirmation**: for each modified buffer, the GUI switches to its tab and asks Yes / No / Cancel in a dialog. No more answering a command-line prompt for every buffer
 - **Title bar**: Windows 11 dark title bar, colored to match your color scheme background
 - **`:restart` and `:connect`** (Neovim 0.12 or later): the window stays open and switches to the restarted Neovim, or to another one at a named pipe or `host:port`. Closing a window attached with `:connect` only disconnects; that Neovim keeps running, unsaved changes included (`:qa` ends it)
+- **Edit on another machine over SSH** (Neovim 0.13 or later): with [wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim), `:connect ssh://host` switches the window to a Neovim on the remote host (see below)
+- **Completion menu**: the list of candidates is drawn as a rounded popup. Click an item to accept it, scroll with the wheel. Colors follow `Pmenu` of your colorscheme (can be turned off)
+- **Ligatures**: the font's ligatures (`=>` `!=` `->` ...) are drawn (can be turned off)
+- **Cursor blinking and the bell**: the cursor blinks as `blinkwait`, `blinkon` and `blinkoff` of `guicursor` say, while the window is in front. The bell plays the Windows sound, or flashes the window with `visualbell`
+- **Side mouse buttons**: back and forward arrive as `<X1Mouse>` and `<X2Mouse>`, so you can map them. With `mousehide`, the pointer is hidden while you type
 - `guifont` with a comma-separated fallback list (missing fonts are skipped), window position and size remembered
 - F13 to F24, the numeric keypad, and keys that have no Vim name (Muhenkan, Henkan, Eisu, the Apps key, media keys) all reach Neovim (see below)
 - **Keys work like gvim**: Ctrl+symbol follows the characters your keyboard layout produces (on the Japanese layout Ctrl+6 is `<C-6>` and Ctrl+Shift+6 is `<C-^>`). A US keyboard used with the Windows Japanese layout setting can be read as US through the settings file
 - **WSL files** (`\\wsl.localhost\...`): saving keeps the execute bit, new files are LF, and symbolic links are followed
 - **Settings file** `wingnvim.ini`: font, line spacing, initial size and tray standby are known before Neovim starts (see below)
 
-Only `ext_linegrid` and `ext_tabline` are used, so what Neovim draws is almost exactly what you get in a terminal. Plugin compatibility problems are rare.
+The only extended UIs asked of Neovim are `ext_linegrid`, `ext_tabline` and `ext_popupmenu` (the completion menu; can be turned off), so what Neovim draws is almost exactly what you get in a terminal. Plugin compatibility problems are rare.
 
 ## Install
 
@@ -81,6 +86,22 @@ wingnvim.exe [nvim arguments...] [files...]
 | `--new-window` | Always open a new window instead of handing the files to an existing one |
 | `--pos=x,y` | Window position |
 | `NVIMGUI_LOG=<path>` (environment variable) | Append a debug log |
+
+### Editing on another machine over SSH
+
+Neovim 0.13 can attach to a Neovim on another machine with `:connect ssh://host`, but not with the OpenSSH that comes with Windows.
+With [wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim), Neovim for Windows uses the ssh of WSL instead, and the wingnvim window switches straight to the remote Neovim. Neovim does not have to be installed in WSL.
+
+```vim
+Plug 'oskbt/wsl-ssh.nvim'
+```
+
+```vim
+:connect ssh://myhost
+```
+
+Keys and `~/.ssh/config` are those of WSL. Requirements and settings are in the README of wsl-ssh.nvim.
+Closing the window only disconnects; the remote Neovim keeps running.
 
 Inside Neovim `g:nvimgui` is set to 1, so you can keep GUI-only settings in your config.
 Example: `if exists('g:nvimgui') | let g:scrollview_disabled = 1 | endif` (nvim-scrollview duplicates the native scrollbar, so turn it off).
@@ -188,10 +209,10 @@ Run the tests with `cargo test --release` (the Lua side is checked with `nvim --
 - Windows only. There is no plan to port it
 - In buffers with many folds or wrapped lines, the scrollbar thumb position is an approximation based on line numbers
 - With the Windows Japanese layout setting, the <code>`</code> key of a US keyboard is taken by the IME as Hankaku/Zenkaku
-- `:popup` menus, `ext_cmdline` and the other extended UIs are not used
+- The extended UIs that draw the command line and messages as window parts (`ext_cmdline`, `ext_messages` and so on) are not used
 - In Neovim 0.12, `:connect!` ends the old Neovim, which can exit before the window learns where to switch, and the window then closes. Use `:connect` without `!` there (the old Neovim keeps running)
 - When `:connect` switches to another Neovim, a console window may appear for about a second while the old one exits. It closes by itself
-- `:connect ssh://...` does not work: Neovim does not support it with the OpenSSH that comes with Windows. `:connect` without an address does not list Neovim instances running on Windows either, so give the address (`:echo v:servername` in the other Neovim shows it)
+- `:connect ssh://...` does not work as it is: Neovim does not support it with the OpenSSH that comes with Windows. [wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim) makes it work. `:connect` without an address does not list Neovim instances running on Windows, so give the address (`:echo v:servername` in the other Neovim shows it)
 - While attached to a Neovim on another machine or in WSL, files dropped on the window are not found there, because their paths are Windows paths
 
 ## License

@@ -31,13 +31,18 @@ Mac ユーザー向けには多くの Neovim GUI アプリがある一方で、W
 - **閉じるときの確認**: 変更のあるバッファごとにそのタブへ切り替えて、はい／いいえ／キャンセルのダイアログで訊く
 - **タイトルバーの色**: Windows 11 のダークタイトルバーに対応し、カラースキームの背景色に追従
 - **`:restart` と `:connect`** (Neovim 0.12 以降): 窓を開いたまま、起動し直した nvim や、名前付きパイプ・`host:port` で指定した別の nvim に繋ぎ替わる。`:connect` で繋いだ窓を閉じても切断するだけで、相手の nvim は未保存の変更ごと動き続ける (終わらせるには `:qa`)
+- **SSH で別のマシンを編集** (Neovim 0.13 以降): [wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim) を入れると、`:connect ssh://host` で窓がそのままリモートの nvim に繋ぎ替わる (下記)
+- **補完メニュー**: 候補の一覧を、角を丸めたポップアップとして描く。項目のクリックで決まり、ホイールで送れる。色はカラースキームの `Pmenu` に従う (設定で切れる)
+- **合字**: フォントが持つ合字 (`=>` `!=` `->` など) を描く (設定で切れる)
+- **カーソルの点滅とベル**: `guicursor` の `blinkwait`・`blinkon`・`blinkoff` に従って点滅する (窓が前面にあるあいだ)。ベルは Windows の音で鳴らし、`visualbell` なら画面を一瞬光らせる
+- **マウスの横のボタン**: 戻る・進むボタンが `<X1Mouse>` `<X2Mouse>` として届くので、好きな操作を割り当てられる。`mousehide` に従い、文字を打っているあいだはポインターを隠す
 - `guifont` の尊重 (カンマ区切りで候補を書ける。無いフォントは飛ばす)、ウィンドウ位置とサイズの記憶
 - F13〜F24、テンキー、英数・無変換・変換などの名前のないキーも nvim に届く (下記)
 - **キー入力は gvim と同じ考え方**: Ctrl+記号はキーボード配列が出す文字に従う (日本語配列の Ctrl+6 は `<C-6>`、Ctrl+Shift+6 は `<C-^>`)。US キーボードを日本語配列の設定のまま使うときは、設定ファイルで US 配列として読める
 - **WSL のファイル** (`\\wsl.localhost\...`): 保存で実行権限を落とさない・新しいファイルは LF・シンボリックリンクをたどって開く
 - **設定ファイル** `wingnvim.ini`: フォント・行間・起動時の大きさ・トレイ待機などを nvim より先に決められる (下記)
 
-ext_linegrid と ext_tabline だけを使うので、nvim 側の表示は端末とほぼ同じです。プラグインの相性問題がほとんど起きません。
+nvim に頼む拡張 UI は ext_linegrid・ext_tabline・ext_popupmenu (補完メニュー。設定で切れる) だけなので、nvim 側の表示は端末とほぼ同じです。プラグインの相性問題がほとんど起きません。
 
 ## インストール
 
@@ -79,6 +84,22 @@ wingnvim.exe [nvim の引数...] [ファイル...]
 | `--new-window` | 既存のウィンドウに渡さず、必ず新しいウィンドウで開く |
 | `--pos=x,y` | ウィンドウの位置 |
 | `NVIMGUI_LOG=<path>` (環境変数) | デバッグログを追記する |
+
+### SSH で別のマシンを編集する
+
+Neovim 0.13 は `:connect ssh://host` で、SSH 越しに別のマシンの nvim へ繋げます。ただし Windows 付属の OpenSSH では動きません。
+[wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim) を入れると、Windows の Neovim が WSL の ssh を使うようになり、wingnvim の窓からそのまま繋げます (WSL に Neovim を入れる必要はありません)。
+
+```vim
+Plug 'oskbt/wsl-ssh.nvim'
+```
+
+```vim
+:connect ssh://myhost
+```
+
+鍵や `~/.ssh/config` は WSL のものを使います。必要なものと設定は wsl-ssh.nvim の README にあります。
+繋いだ窓を閉じても切断するだけで、リモートの nvim は動き続けます。
 
 nvim 側では `g:nvimgui` が 1 になっているので、GUI のときだけの設定を書けます。
 例: `if exists('g:nvimgui') | let g:scrollview_disabled = 1 | endif` (nvim-scrollview はこちらのバーと重複するので切る)。
@@ -190,10 +211,10 @@ cargo build --release
 - Windows 専用。他 OS に移す予定はありません
 - 折り畳みや折り返しが多いバッファでは、つまみの位置が行番号ベースの近似になります
 - US キーボードの <code>`</code> キーは、Windows が日本語配列の設定だと「半角/全角」として IME に取られます
-- `:popup` メニューや ext_cmdline などの拡張 UI は使っていません
+- コマンドラインやメッセージを窓の部品として描く拡張 UI (ext_cmdline・ext_messages など) は使っていません
 - Neovim 0.12 の `:connect!` は、元の nvim が繋ぎ先を窓に知らせる前に終わることがあり、そのときは窓が閉じます。0.12 では `!` なしの `:connect` を使ってください (元の nvim は動き続けます)
 - `:connect` で繋ぎ替えるとき、元の nvim が終わるまでの 1 秒ほど、コンソールの窓が出ることがあります。自動で閉じます
-- `:connect ssh://...` は使えません (Windows 付属の OpenSSH では Neovim が対応していません)。アドレスなしの `:connect` も Windows で動いている nvim を一覧に出さないので、アドレスを指定してください (相手の nvim で `:echo v:servername` とすると分かります)
+- `:connect ssh://...` は、Windows 付属の OpenSSH では Neovim が対応していないので、そのままでは使えません。[wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim) を入れると使えます。アドレスなしの `:connect` は Windows で動いている nvim を一覧に出さないので、アドレスを指定してください (相手の nvim で `:echo v:servername` とすると分かります)
 - 別のマシンや WSL の nvim に繋いでいるあいだは、窓に落としたファイルは開けません (Windows のパスが相手側では通じないため)
 
 ## ライセンス
