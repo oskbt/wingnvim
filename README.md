@@ -36,6 +36,7 @@ gvim handled all of these. I wanted to enjoy Neovim on Windows too, so I built t
 - **Edit on another machine over SSH** (Neovim 0.13 or later): with [wsl-ssh.nvim](https://github.com/oskbt/wsl-ssh.nvim), `:connect ssh://host` switches the window to a Neovim on the remote host (see below)
 - **Completion menu**: the list of candidates is drawn as a rounded popup. Click an item to accept it, scroll with the wheel. Colors follow `Pmenu` of your colorscheme (can be turned off)
 - **Ligatures**: the font's ligatures (`=>` `!=` `->` ...) are drawn (can be turned off)
+- **Highlight attributes**: text with `blink` is shown and hidden every 0.5 seconds. A per-highlight font (`font` of `nvim_set_hl()`, Neovim 0.13 or later) is drawn in that font; its size is ignored, and `:b` and `:i` make it bold and italic
 - **Cursor blinking and the bell**: the cursor blinks as `blinkwait`, `blinkon` and `blinkoff` of `guicursor` say, while the window is in front. The bell plays the Windows sound, or flashes the window with `visualbell`
 - **Side mouse buttons**: back and forward arrive as `<X1Mouse>` and `<X2Mouse>`, so you can map them. With `mousehide`, the pointer is hidden while you type
 - `guifont` with a comma-separated fallback list (missing fonts are skipped), window position and size remembered
