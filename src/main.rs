@@ -256,6 +256,10 @@ struct App {
     /// 終了を指示して窓を隠した時刻 (nvim の終了は裏で待つ)
     hide_since: Option<std::time::Instant>,
     last_mouse_cell: (i64, i64),
+    /// ホイールの、1 目盛りに満たない残り (縦・横)
+    wheel_rest: [i32; 2],
+    /// 保存していない変更のあるバッファがあるか (nvim が変わるたびに知らせる。Windows の終了を止めるのに使う)
+    unsaved: bool,
     /// 'mousehide' でポインターを隠しているあいだ。マウスを動かすと戻す
     pointer_hidden: bool,
     /// ポインターを隠したときの位置 (動いていない WM_MOUSEMOVE では戻さない)
@@ -308,6 +312,28 @@ enum Attach {
 
 thread_local! {
     static APP: RefCell<Option<App>> = RefCell::new(None);
+}
+
+/// ホイールの量を足し合わせて、たまった目盛りの数を返す (上・右が正)。向きが変わったら、残りは捨てる
+fn wheel_notches(rest: &mut i32, delta: i32) -> i32 {
+    if (*rest > 0 && delta < 0) || (*rest < 0 && delta > 0) {
+        *rest = 0;
+    }
+    *rest += delta;
+    let n = *rest / 120;
+    *rest -= n * 120;
+    n
+}
+
+#[test]
+fn wheel_adds_up_small_moves() {
+    let mut rest = 0;
+    // タッチパッドの細かい動き 4 回で、やっと 1 目盛り
+    assert_eq!([30, 30, 30, 30].map(|d| wheel_notches(&mut rest, d)), [0, 0, 0, 1]);
+    // ふつうのホイールは 1 回で 1 目盛り、速く回せば 2 目盛り
+    assert_eq!((wheel_notches(&mut rest, -120), wheel_notches(&mut rest, 240)), (-1, 2));
+    // 向きを変えたら、残りは持ち越さない
+    assert_eq!((wheel_notches(&mut rest, 100), wheel_notches(&mut rest, -100), wheel_notches(&mut rest, -20)), (0, 0, -1));
 }
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -830,6 +856,8 @@ fn main() {
                 cellw_key: None,
                 hide_since: None,
                 last_mouse_cell: (-1, -1),
+                wheel_rest: [0, 0],
+                unsaved: false,
                 pointer_hidden: false,
                 pointer_at: (0, 0),
                 attached: false,
@@ -1636,6 +1664,22 @@ function _G.nvimgui_modified()
     end
   end
   return out
+end
+-- 保存していない変更があるかを、変わるたびに知らせる (Windows の終了を、その場で止めるかどうかを決めるのに使う)
+do
+  local last
+  local function send()
+    local now = #_G.nvimgui_modified() > 0
+    if now ~= last then last = now tell('nvimgui_unsaved', now) end
+  end
+  local group = vim.api.nvim_create_augroup('nvimgui_unsaved', {})
+  local function later() vim.schedule(send) end
+  vim.api.nvim_create_autocmd({ 'BufWritePost', 'BufDelete', 'BufWipeout', 'BufUnload' }, { group = group, callback = later })
+  -- 変更の有無が変わったときのイベントは、Neovim 0.13 で BufModifiedSet から OptionSet (modified) に変わった
+  if not pcall(vim.api.nvim_create_autocmd, 'BufModifiedSet', { group = group, callback = later }) then
+    vim.api.nvim_create_autocmd('OptionSet', { group = group, pattern = 'modified', callback = later })
+  end
+  send()
 end
 -- そのバッファを見せる: 表示中のウィンドウがあればそこへ (タブも切り替わる)、なければ新しいタブで
 function _G.nvimgui_show_buf(b)
@@ -3079,6 +3123,14 @@ impl App {
                         };
                         need_paint = true;
                     }
+                    if name == "nvimgui_unsaved" {
+                        self.unsaved = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
+                        if !self.unsaved {
+                            unsafe {
+                                let _ = windows::Win32::System::Shutdown::ShutdownBlockReasonDestroy(self.hwnd);
+                            }
+                        }
+                    }
                     if name == "nvimgui_pum_row" {
                         if let Some(row) = args.first().and_then(|v| v.as_u64()) {
                             self.grid.move_pum(row as usize);
@@ -3881,7 +3933,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let (row, col) = a.cell_at(x, y);
                     if (row, col) != a.last_mouse_cell {
                         a.last_mouse_cell = (row, col);
-                        if a.grid.pum.is_none() && a.grid.is_pmenu(row, col) {
+                        // 'mousemoveevent' が入っていれば、どこでも知らせる (<MouseMove> に割り当てたプラグインが使う)
+                        if a.grid.mousemoveevent || (a.grid.pum.is_none() && a.grid.is_pmenu(row, col)) {
                             a.rpc.input_mouse("move", "", &App::mods(), row, col);
                         }
                     }
@@ -3912,10 +3965,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return;
                 }
                 let (row, col) = a.cell_at(pt.x, pt.y);
+                // タッチパッドなどは、1 目盛り (120) より細かい量を何度も送ってくる。1 目盛りぶんたまるまで足し合わせる
+                let notches = wheel_notches(&mut a.wheel_rest[(msg == WM_MOUSEHWHEEL) as usize], delta);
+                if notches == 0 {
+                    return;
+                }
                 // 自前で描いた補完メニューの上では、メニューの中身を送る
                 if let Some(p) = a.grid.pum.as_mut().filter(|p| p.item_at(row, col).is_some()) {
                     if msg == WM_MOUSEWHEEL {
-                        p.scroll(if delta > 0 { -3 } else { 3 });
+                        p.scroll(-3 * notches as i64);
                         a.redraw();
                     }
                     return;
@@ -3927,8 +3985,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 } else {
                     "left"
                 };
-                let n = (delta.abs() / 120).max(1);
-                for _ in 0..n {
+                for _ in 0..notches.abs() {
                     a.rpc.input_mouse("wheel", dir, &App::mods(), row, col);
                 }
             });
@@ -4104,6 +4161,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let (row, col) = a.cell_at(pt.x, pt.y);
                 a.open_files_awake(&files, row, col);
             });
+            LRESULT(0)
+        }
+        WM_QUERYENDSESSION => {
+            // Windows の終了・サインアウト。保存していない変更があれば止めて、いつもの「保存しますか」を出す
+            let block = with_app(|a| a.unsaved && a.owns_nvim && !a.standby).unwrap_or(false);
+            if block {
+                log("end session: blocked (unsaved changes)");
+                let _ = windows::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, w!("保存していない変更があります"));
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                LRESULT(0)
+            } else {
+                let _ = windows::Win32::System::Shutdown::ShutdownBlockReasonDestroy(hwnd);
+                LRESULT(1)
+            }
+        }
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                with_app(|a| {
+                    if !a.standby {
+                        a.save_state();
+                    }
+                });
+            }
             LRESULT(0)
         }
         WM_CLOSE => {

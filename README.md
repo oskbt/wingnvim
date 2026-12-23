@@ -40,7 +40,8 @@ gvim handled all of these. I wanted to enjoy Neovim on Windows too, so I built t
 - **Links**: Ctrl+click on text that carries a link (`url` of an extmark) opens it in the default browser (`http` and `https` only)
 - **Exit code**: the exit code of `:cquit` becomes the exit code of wingnvim
 - **Cursor blinking and the bell**: the cursor blinks as `blinkwait`, `blinkon` and `blinkoff` of `guicursor` say, while the window is in front. The bell plays the Windows sound, or flashes the window with `visualbell`
-- **Side mouse buttons**: back and forward arrive as `<X1Mouse>` and `<X2Mouse>`, so you can map them. With `mousehide`, the pointer is hidden while you type
+- **Side mouse buttons**: back and forward arrive as `<X1Mouse>` and `<X2Mouse>`, so you can map them. With `mousehide`, the pointer is hidden while you type. With `mousemoveevent`, mouse moves arrive as `<MouseMove>`. Fine touchpad scrolling is added up and sent one wheel notch at a time
+- **Windows shutdown**: with unsaved changes, shutting down or signing out of Windows is held back and you are asked whether to save
 - `guifont` with a comma-separated fallback list (missing fonts are skipped), window position and size remembered
 - F13 to F24, the numeric keypad, and keys that have no Vim name (Muhenkan, Henkan, Eisu, the Apps key, media keys) all reach Neovim (see below)
 - **Keys work like gvim**: Ctrl+symbol follows the characters your keyboard layout produces (on the Japanese layout Ctrl+6 is `<C-6>` and Ctrl+Shift+6 is `<C-^>`). A US keyboard used with the Windows Japanese layout setting can be read as US through the settings file
