@@ -66,6 +66,9 @@ const TIP_TIMER: usize = 1;
 const WATCH_TIMER: usize = 2;
 /// カーソルの点滅
 const BLINK_TIMER: usize = 4;
+/// 点滅する文字 (ハイライトの blink)。0.5 秒ごとに出し消しする
+const TEXT_BLINK_TIMER: usize = 7;
+const TEXT_BLINK_MS: u32 = 500;
 /// 'visualbell' で画面を光らせておく時間
 const FLASH_TIMER: usize = 5;
 const FLASH_MS: u32 = 100;
@@ -204,6 +207,8 @@ struct App {
     tip_shown: bool,
     /// カーソルの点滅の段階
     blink: grid::Blink,
+    /// 点滅する文字のタイマーが動いているか
+    text_blink: bool,
     /// 窓がキー入力を受けているか
     focused: bool,
     /// 点滅をやり直すかの見きわめ用: 前回のカーソルの位置・モード・点滅の時間
@@ -798,6 +803,7 @@ fn main() {
                 hover_close: false,
                 tip_shown: false,
                 blink: grid::Blink::Still,
+                text_blink: false,
                 focused: false,
                 blink_key: ((0, 0), 0, None),
                 mouse_down: None,
@@ -2697,6 +2703,31 @@ impl App {
         self.blink_set(blink, ms);
     }
 
+    /// 点滅する文字が画面にあるあいだだけ、出し消しのタイマーを動かす
+    fn text_blink_sync(&mut self) {
+        let need = self.grid.has_blink_text();
+        if need == self.text_blink {
+            return;
+        }
+        self.text_blink = need;
+        unsafe {
+            if need {
+                SetTimer(self.hwnd, TEXT_BLINK_TIMER, TEXT_BLINK_MS, None);
+            } else {
+                let _ = KillTimer(self.hwnd, TEXT_BLINK_TIMER);
+                if std::mem::take(&mut self.grid.blink_off) {
+                    self.redraw();
+                }
+            }
+        }
+    }
+
+    fn text_blink_tick(&mut self) {
+        self.grid.blink_off = !self.grid.blink_off;
+        self.redraw();
+        self.text_blink_sync();
+    }
+
     fn blink_set(&mut self, blink: grid::Blink, ms: Option<u64>) {
         self.blink = blink;
         unsafe {
@@ -2908,6 +2939,7 @@ impl App {
                         }
                     }
                     self.blink_sync();
+                    self.text_blink_sync();
                     // :suspend (Ctrl+Z): GUI には止まる先がないので、gvim と同じく窓を最小化する
                     if std::mem::take(&mut self.grid.suspend) {
                         // ここで直に最小化すると、大きさの変更の知らせがこの処理の途中に割り込む
@@ -3816,6 +3848,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     a.grid.flash = false;
                     a.redraw();
                 });
+                return LRESULT(0);
+            }
+            if wparam.0 == TEXT_BLINK_TIMER {
+                with_app(|a| a.text_blink_tick());
                 return LRESULT(0);
             }
             if wparam.0 == BLINK_TIMER {

@@ -30,6 +30,8 @@ pub struct HlAttr {
     pub overline: bool,
     /// 文字を薄く描く
     pub dim: bool,
+    /// 文字を点滅させる
+    pub blink: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -131,6 +133,8 @@ pub struct Grid {
     pub pum_height: usize,
     /// nvim が :suspend を知らせた (GUI が窓を最小化したら下ろす)
     pub suspend: bool,
+    /// 点滅する文字 (ハイライトの blink) が、いま消えているあいだか
+    pub blink_off: bool,
     pub dirty: bool,
 }
 
@@ -259,6 +263,7 @@ impl Default for Grid {
             pum_info: None,
             pum_height: 0,
             suspend: false,
+            blink_off: false,
             pum_moved: false,
             dirty: false,
             tabs: Vec::new(),
@@ -361,6 +366,7 @@ impl Grid {
                             h.strikethrough = b("strikethrough");
                             h.overline = b("overline");
                             h.dim = b("dim");
+                            h.blink = b("blink");
                         }
                         self.hl.insert(id, h);
                     }
@@ -534,6 +540,11 @@ impl Grid {
         self.dirty = true;
     }
 
+    /// 画面に、点滅する文字 (ハイライトの blink) があるか
+    pub fn has_blink_text(&self) -> bool {
+        self.hl.values().any(|h| h.blink) && self.cells.iter().flatten().any(|c| c.hl != 0 && self.hl.get(&c.hl).is_some_and(|h| h.blink))
+    }
+
     pub fn attr(&self, id: u64) -> HlAttr {
         self.hl.get(&id).cloned().unwrap_or_default()
     }
@@ -552,6 +563,10 @@ impl Grid {
             fg = Rgb(mix(16) << 16 | mix(8) << 8 | mix(0));
         }
         let sp = a.sp.unwrap_or(fg);
+        if a.blink && self.blink_off {
+            // 点滅の「消えている」あいだ。文字だけを消し、下線などは残す
+            fg = bg;
+        }
         (fg, bg, sp, a)
     }
 
@@ -774,6 +789,12 @@ mod tests {
             def(13, &[("standout", on.clone()), ("foreground", Value::from(1)), ("background", Value::from(2))]),
             def(14, &[("dim", on.clone()), ("overline", on), ("foreground", Value::from(0xffffff)), ("background", Value::from(0x000000))]),
         ]);
+        // blink は、消えているあいだだけ文字の色が背景と同じになる
+        g.apply_redraw(&[def(15, &[("blink", Value::from(true)), ("foreground", Value::from(0xffffff)), ("background", Value::from(0x000000))])]);
+        assert_eq!(g.colors(15).0, Rgb(0xffffff));
+        g.blink_off = true;
+        assert_eq!((g.colors(15).0, g.colors(15).2), (Rgb(0x000000), Rgb(0xffffff)));
+        g.blink_off = false;
         // standout は反転、dim は文字の色を背景に寄せる
         assert_eq!((g.colors(13).0, g.colors(13).1), (Rgb(2), Rgb(1)));
         assert_eq!((g.colors(14).0, g.colors(14).3.overline), (Rgb(0x7f7f7f), true));
