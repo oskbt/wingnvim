@@ -679,6 +679,47 @@ fn browse_done_opens_and_saves_as() {
     "#);
 }
 
+// ===== 印刷 (:WingnvimPrint) =====
+
+#[test]
+fn print_lines_carry_colours_from_syntax_and_treesitter() {
+    lua_test(r#"
+      -- 1 行ぶんの文字列をつなぎ直す / 色の付いた部分の文字列を集める
+      local function text(l) local t = {} for i = 1, #l, 3 do t[#t + 1] = l[i] end return table.concat(t) end
+      local function coloured(l) local t = {} for i = 1, #l, 3 do if l[i + 1] >= 0 then t[#t + 1] = l[i] end end return t end
+      local src = { 'local x = 1 -- 日本語のコメント', '', 'return "s"' }
+      -- ハイライトなし: そのまま 1 つ
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, src)
+      eq('色なし', nvimgui_print_lines(0, 1, 3), { { src[1], -1, 0 }, { '', -1, 0 }, { src[3], -1, 0 } })
+      eq('範囲', nvimgui_print_lines(0, 3, 3), { { src[3], -1, 0 } })
+      -- 構文ハイライト
+      vim.cmd('syntax on')
+      vim.bo.syntax = 'lua'
+      local buf = vim.api.nvim_get_current_buf()
+      local s = nvimgui_print_lines(buf, 1, 3)
+      eq('syntax: 行数', #s, 3)
+      for i = 1, 3 do eq('syntax: 文字列は変わらない ' .. i, text(s[i]), src[i]) end
+      ok('syntax: コメントに色: ' .. vim.inspect(s[1]), vim.tbl_contains(coloured(s[1]), '-- 日本語のコメント'))
+      ok('syntax: 文字列に色: ' .. vim.inspect(s[3]), vim.tbl_contains(coloured(s[3]), '"s"'))
+      eq('空行', s[2], { '', -1, 0 })
+      -- 途中の行からでも同じ
+      eq('syntax: 範囲', nvimgui_print_lines(buf, 3, 3)[1], s[3])
+      -- treesitter
+      vim.bo.syntax = ''
+      vim.treesitter.start(buf, 'lua')
+      local t = nvimgui_print_lines(buf, 1, 3)
+      for i = 1, 3 do eq('treesitter: 文字列は変わらない ' .. i, text(t[i]), src[i]) end
+      ok('treesitter: コメントに色: ' .. vim.inspect(t[1]), vim.tbl_contains(coloured(t[1]), '-- 日本語のコメント'))
+      ok('treesitter: 文字列に色: ' .. vim.inspect(t[3]), vim.tbl_contains(coloured(t[3]), '"s"'))
+      eq('treesitter: 範囲', nvimgui_print_lines(buf, 3, 3)[1], t[3])
+      -- 太字・斜体
+      vim.api.nvim_set_hl(0, '@comment.lua', { fg = '#112233', bold = true, italic = true })
+      local c = nvimgui_print_lines(buf, 1, 1)[1]
+      eq('色と書体', { c[#c - 2], c[#c - 1], c[#c] }, { '-- 日本語のコメント', 0x112233, 3 })
+      eq('コマンドがある', { vim.fn.exists(':WingnvimPrint'), vim.fn.exists(':Hardcopy') }, { 2, 2 })
+    "#);
+}
+
 // ===== スクロールバーのドラッグ (nvimgui_scroll_to) =====
 
 #[test]

@@ -41,6 +41,7 @@ Mac ユーザー向けには多くの Neovim GUI アプリがある一方で、W
 - **マウスの横のボタン**: 戻る・進むボタンが `<X1Mouse>` `<X2Mouse>` として届くので、好きな操作を割り当てられる。`mousehide` に従い、文字を打っているあいだはポインターを隠す。`mousemoveevent` を入れると、マウスの動きが `<MouseMove>` として届く。`mousefocus` を入れると、マウスを乗せた分割がいまのウィンドウになる。タッチパッドの細かいスクロールは、ホイール 1 目盛りぶんたまるごとに送る
 - **全画面表示**: F11 か `:WingnvimFullscreen` で切り替える。F11 にほかの割り当てがあれば、そちらが使われる
 - **ファイルを選ぶダイアログ**: `:WingnvimOpen` で Windows の「開く」ダイアログからファイルを選んで開き、`:WingnvimSaveAs` で保存先を選んでその名前で保存する。gvim の `:browse e` と `:browse saveas` にあたる (nvim には `:browse` のダイアログがない)。最初に出るのはいまのファイルのフォルダで、`:WingnvimOpen ~\Documents` のようにフォルダも指定できる。割り当ての例: `nnoremap <M-e> <Cmd>WingnvimOpen<CR>`
+- **印刷**: `:Hardcopy` (または `:WingnvimPrint`) で Windows の印刷ダイアログを出して、いまのバッファを刷る。nvim からなくなった `:hardcopy` の代わり。`:'<,'>Hardcopy` や `:10,50Hardcopy` のように範囲を付ければ、その行だけを刷る。ハイライトの色 (treesitter か `syntax`) と太字・斜体が付き、明るい色は白い紙で読めるように暗くする。長い行は折り返し、`number` がオンなら行番号を付け、ページごとにファイル名とページ番号を入れる。文字は画面のフォントの 10pt で、`let g:wingnvim_print_font = 'Consolas:h9'` で変えられる。PDF にしたいときは、プリンターに「Microsoft Print to PDF」を選ぶ
 - **窓の濃さ**: 設定の `[window] opacity` を 100 より小さくすると、後ろの窓やデスクトップが透けて見える
 - **タスクバーの進み具合**: 進み具合の知らせ (Neovim 0.13 以降) を、タスクバーのボタンに出す
 - **Windows の終了**: 保存していない変更があるときは、Windows の終了やサインアウトを止めて、保存するかを尋ねる

@@ -53,10 +53,20 @@ pub fn my_standbys() -> Vec<HWND> {
 
 /// その窓が持ち主のダイアログ (MessageBox)
 pub fn owned_dialog(owner: HWND) -> Option<HWND> {
+    owned_window(owner, w!("#32770"))
+}
+
+/// その窓が持ち主の印刷ダイアログ。Windows 11 の新しい印刷ダイアログは別のプロセスが出し、
+/// 持ち主の上には代わりの窓 (ProxyModalWindow) が載る。それより前の Windows では普通のダイアログ
+pub fn owned_print_dialog(owner: HWND) -> Option<HWND> {
+    owned_window(owner, w!("ProxyModalWindow")).or_else(|| owned_dialog(owner))
+}
+
+fn owned_window(owner: HWND, class: windows::core::PCWSTR) -> Option<HWND> {
     unsafe {
         let mut after = HWND::default();
         loop {
-            let h = FindWindowExW(None, after, w!("#32770"), None).ok()?;
+            let h = FindWindowExW(None, after, class, None).ok()?;
             if h.0.is_null() {
                 return None;
             }

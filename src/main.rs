@@ -15,6 +15,7 @@ mod lua_tests;
 mod wsl_tests;
 mod render;
 mod link;
+mod print;
 mod rpc;
 mod settings;
 mod filecheck;
@@ -478,6 +479,8 @@ enum Dialog {
     /// ファイルを選ぶ (:WingnvimOpen / :WingnvimSaveAs)。save なら保存先、でなければ開くファイル。
     /// dir は最初に見せるフォルダ、name は保存先の名前の初期値、buf は保存するバッファ
     Browse { save: bool, dir: String, name: String, buf: i64 },
+    /// 印刷ダイアログを出して刷る (:WingnvimPrint)
+    Print(Box<print::Job>),
 }
 /// タブドラッグとみなす移動量 (px)
 const TAB_DRAG_THRESHOLD: i32 = 8;
@@ -1622,6 +1625,111 @@ pcall(vim.api.nvim_create_user_command, 'WingnvimOpen', function(o) browse(false
   { nargs = '?', complete = 'dir', desc = 'wingnvim: ファイルを選ぶダイアログを出して開く' })
 pcall(vim.api.nvim_create_user_command, 'WingnvimSaveAs', function(o) browse(true, o.args) end,
   { nargs = '?', complete = 'dir', desc = 'wingnvim: 保存先を選ぶダイアログを出して、その名前で保存する' })
+-- 印刷 (nvim から消えた :hardcopy の代わり)。GUI が Windows の印刷ダイアログを出して刷る。
+-- buf の l1〜l2 行を、色付きで返す。1 行は { 文字列, 色 (0xRRGGBB。-1 は既定), 書体 (1: 太字, 2: 斜体), 文字列, 色, 書体, ... }。
+-- 色は treesitter のハイライト、なければ構文ハイライト ('syntax') から取る
+function _G.nvimgui_print_lines(buf, l1, l2)
+  local lines = vim.api.nvim_buf_get_lines(buf, l1 - 1, l2, false)
+  -- spans[行] = { { 始まり, 終わり (バイト。0 始まりで終わりは含まない), ハイライトの id }, ... }。後ろのものが上に重なる
+  local spans = {}
+  local function add(l, sc, ec, id)
+    local t = spans[l]
+    if not t then t = {} spans[l] = t end
+    t[#t + 1] = { sc, ec, id }
+  end
+  local hl = vim.treesitter.highlighter.active[buf]
+  if hl then
+    pcall(function()
+      local parser = vim.treesitter.get_parser(buf)
+      parser:parse({ l1 - 1, l2 })
+      parser:for_each_tree(function(tree, ltree)
+        local lang = ltree:lang()
+        local q = vim.treesitter.query.get(lang, 'highlights')
+        if not q then return end
+        for id, node in q:iter_captures(tree:root(), buf, l1 - 1, l2) do
+          local name = q.captures[id]
+          if name:sub(1, 1) ~= '_' then
+            local hid = vim.api.nvim_get_hl_id_by_name('@' .. name .. '.' .. lang)
+            local sr, sc, er, ec = node:range()
+            for l = math.max(sr, l1 - 1), math.min(er, l2 - 1) do
+              add(l - l1 + 2, l == sr and sc or 0, l == er and ec or math.huge, hid)
+            end
+          end
+        end
+      end)
+    end)
+  elseif vim.bo[buf].syntax ~= '' and vim.bo[buf].syntax ~= 'OFF' then
+    vim.api.nvim_buf_call(buf, function()
+      for i, line in ipairs(lines) do
+        local st, id = 0, 0
+        for c = 1, #line + 1 do
+          local b = line:byte(c)
+          -- 文字の途中のバイトは飛ばす
+          if not b or b < 0x80 or b >= 0xc0 then
+            local cur = b and vim.fn.synID(l1 + i - 1, c, 1) or -1
+            if cur ~= id then
+              if id > 0 then add(i, st, c - 1, id) end
+              st, id = c - 1, cur
+            end
+          end
+        end
+      end
+    end)
+  end
+  -- ハイライトの id → 色と書体。色がないものは下の色をそのまま見せる
+  local cache = {}
+  local function resolve(id)
+    local r = cache[id]
+    if not r then
+      local h = vim.api.nvim_get_hl(0, { id = vim.fn.synIDtrans(id), link = false })
+      r = { h.fg or false, (h.bold and 1 or 0) + (h.italic and 2 or 0) }
+      cache[id] = r
+    end
+    return r[1], r[2]
+  end
+  local out = {}
+  for i, line in ipairs(lines) do
+    local sp, n = spans[i], #line
+    if not sp or n == 0 then
+      out[i] = { line, -1, 0 }
+    else
+      local rgb, fl = {}, {}
+      for _, s in ipairs(sp) do
+        local c, f = resolve(s[3])
+        if c or f ~= 0 then
+          for k = s[1] + 1, math.min(s[2], n) do
+            if c then rgb[k] = c end
+            if f ~= 0 then fl[k] = f end
+          end
+        end
+      end
+      local runs, st = {}, 1
+      for k = 2, n + 1 do
+        if k > n or (rgb[k] or -1) ~= (rgb[st] or -1) or (fl[k] or 0) ~= (fl[st] or 0) then
+          runs[#runs + 1] = line:sub(st, k - 1)
+          runs[#runs + 1] = rgb[st] or -1
+          runs[#runs + 1] = fl[st] or 0
+          st = k
+        end
+      end
+      out[i] = runs
+    end
+  end
+  return out
+end
+local function print_cmd(o)
+  local c = chans()
+  if #c == 0 then return end
+  local buf = vim.api.nvim_get_current_buf()
+  local name = vim.api.nvim_buf_get_name(buf)
+  name = name == '' and '[無題]' or vim.fn.fnamemodify(name, ':~')
+  local font = type(vim.g.wingnvim_print_font) == 'string' and vim.g.wingnvim_print_font or ''
+  vim.rpcnotify(c[#c], 'nvimgui_print', name, vim.wo.number, o.line1, vim.bo[buf].tabstop, nvimgui_print_lines(buf, o.line1, o.line2), font)
+end
+local print_opts = { range = '%', desc = 'wingnvim: 印刷する (:hardcopy の代わり。範囲を付ければその行だけ)' }
+pcall(vim.api.nvim_create_user_command, 'WingnvimPrint', print_cmd, print_opts)
+-- :hardcopy に近い名前でも呼べるようにする (小文字で始まる名前は付けられない)。同じ名前がもうあれば、そちらを残す
+if vim.fn.exists(':Hardcopy') ~= 2 then pcall(vim.api.nvim_create_user_command, 'Hardcopy', print_cmd, print_opts) end
 if #chans() > 0 then
   local g = vim.api.nvim_create_augroup('nvimgui', { clear = true })
   vim.api.nvim_create_autocmd(
@@ -3375,7 +3483,12 @@ impl App {
                     }
                 }
                 Msg::Notify(name, args) => {
-                    log(&format!("notify {name} {args:?}"));
+                    // 印刷はバッファの中身がまるごと来るので、名前だけ
+                    if name == "nvimgui_print" {
+                        log("notify nvimgui_print");
+                    } else {
+                        log(&format!("notify {name} {args:?}"));
+                    }
                     if name == "nvimgui_info" {
                         self.show_info();
                     }
@@ -3388,6 +3501,14 @@ impl App {
                             name: s(2),
                             buf: args.get(3).and_then(|v| v.as_i64()).unwrap_or(0),
                         });
+                    }
+                    if name == "nvimgui_print" {
+                        // フォントは g:wingnvim_print_font、なければ画面のフォントを印刷用の大きさで
+                        let def = FontSpec { name: self.renderer.font.name.clone(), pt: print::DEFAULT_PT };
+                        let want = args.get(5).and_then(|v| v.as_str()).unwrap_or_default();
+                        let spec = FontSpec::parse_list(want, &def).into_iter().find(|s| self.renderer.font_exists(&s.name)).unwrap_or(def);
+                        let wide = if self.grid.guifontwide.is_empty() { None } else { pick_font(&self.renderer, &self.grid.guifontwide) };
+                        self.queue_dialog(Dialog::Print(Box::new(print::Job::from_args(&args, spec.name, wide, spec.pt))));
                     }
                     if name == "nvimgui_pum_info" {
                         // 候補の説明の窓の場所。なくなったら空の配列が来る
@@ -4561,6 +4682,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         });
                     }
                 }
+                Some(Dialog::Print(job)) => match print::run(hwnd, &job) {
+                    Ok(Some(pages)) => {
+                        log(&format!("print: {pages} pages"));
+                        let msg = format!("wingnvim: {pages} ページを印刷に回しました");
+                        with_app(|a| {
+                            a.rpc.notify(
+                                "nvim_echo",
+                                vec![Value::Array(vec![Value::Array(vec![Value::from(msg)])]), Value::from(false), Value::Map(vec![])],
+                            );
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        log(&format!("print: {e}"));
+                        let wtext: Vec<u16> = e.encode_utf16().chain(std::iter::once(0)).collect();
+                        MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("wingnvim"), MB_ICONERROR);
+                    }
+                },
                 Some(Dialog::Warn(msg)) => {
                     let wtext: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
                     MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("wingnvim"), MB_ICONWARNING);

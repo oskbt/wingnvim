@@ -260,6 +260,24 @@ fn e2e_ini_missing_font_and_bad_lines_warn() {
 
 #[test]
 #[ignore]
+fn e2e_print_command_shows_the_print_dialog() {
+    let dir = tmpdir("cfg-print");
+    let g = Gui::launch(&dir, "print", "");
+    g.expr("execute('call setline(1, [\"one\", \"two\"]) | WingnvimPrint')");
+    // Windows の印刷ダイアログが、この窓を持ち主にして出る
+    let dlg = wait_until("印刷ダイアログ", 15, || common::owned_print_dialog(g.hwnd));
+    unsafe {
+        // 閉じる (キャンセルと同じ): 何も刷らない
+        PostMessageW(dlg, WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+    }
+    wait_until("ダイアログが閉じる", 5, || common::owned_print_dialog(g.hwnd).is_none().then_some(()));
+    assert_eq!(g.expr("mode(1)"), "n");
+    assert_eq!(g.expr("join(getline(1, '$'), ',')"), "one,two");
+    g.quit();
+}
+
+#[test]
+#[ignore]
 fn e2e_ini_wsl_fix_off() {
     let dir = tmpdir("cfg-wsl");
     let g = Gui::launch(&dir, "wsl", "[wsl]\nfix = false\n");
