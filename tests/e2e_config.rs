@@ -265,12 +265,25 @@ fn e2e_print_command_shows_the_print_dialog() {
     let g = Gui::launch(&dir, "print", "");
     g.expr("execute('call setline(1, [\"one\", \"two\"]) | WingnvimPrint')");
     // Windows の印刷ダイアログが、この窓を持ち主にして出る
-    let dlg = wait_until("印刷ダイアログ", 15, || common::owned_print_dialog(g.hwnd));
-    unsafe {
-        // 閉じる (キャンセルと同じ): 何も刷らない
-        PostMessageW(dlg, WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+    wait_until("印刷ダイアログ", 15, || common::owned_print_dialog(g.hwnd));
+    // 閉じる (キャンセルと同じ): 何も刷らない。プリンターがない環境では、その知らせが別に出ることがあるので、
+    // 出ているものがなくなるまで閉じる
+    let mut seen = Vec::new();
+    let t = Instant::now();
+    while let Some(dlg) = common::owned_print_dialog(g.hwnd) {
+        let mut title = [0u16; 256];
+        let n = unsafe { GetWindowTextW(dlg, &mut title) } as usize;
+        let what = format!("{} / {}", String::from_utf16_lossy(&title[..n]), common::dialog_text(dlg));
+        if !seen.contains(&what) {
+            seen.push(what);
+        }
+        assert!(t.elapsed() < Duration::from_secs(15), "ダイアログが閉じない: {seen:?}");
+        unsafe {
+            let _ = PostMessageW(dlg, WM_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(dlg, WM_COMMAND, WPARAM(IDCANCEL.0 as usize), LPARAM(0));
+        }
+        std::thread::sleep(Duration::from_millis(300));
     }
-    wait_until("ダイアログが閉じる", 5, || common::owned_print_dialog(g.hwnd).is_none().then_some(()));
     assert_eq!(g.expr("mode(1)"), "n");
     assert_eq!(g.expr("join(getline(1, '$'), ',')"), "one,two");
     g.quit();
